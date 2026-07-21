@@ -27,207 +27,68 @@ uses
   Gostop.Deal,
   Gostop.Score,
   Gostop.Play,
-  Gostop.Setup,
   Gostop.AI,
   Gostop.Characters,
   Gostop.Settings,
   Gostop.Board.Layout,
   Gostop.Board.Animation,
-  Gostop.Board.TurnAnim,
-  Gostop.Board.SeonGiri,
-  Gostop.Board.Avatar,
-  Gostop.Board.AvatarRoster,
-  Gostop.Board.CardRender,
-  Gostop.Board.CapturedFan,
-  Gostop.Board.ControlBar,
-  Gostop.Board.FanPicker,
-  Gostop.Board.DialogFrame,
-  Gostop.Board.Widgets,
-  Gostop.Board.OverlayRender,
+  Gostop.Board.Host,
+  Gostop.Board.State,
+  Gostop.Board.Controller.EffectBanner,
+  Gostop.Board.Controller.Countdown,
+  Gostop.Board.Controller.SlotSpin,
+  Gostop.Board.Controller.DialogPop,
+  Gostop.Board.Controller.GwangShow,
+  Gostop.Board.Animation.Nagari,
+  Gostop.Board.Animation.Deal,
+  Gostop.Board.Animation.Entrance,
+  Gostop.Board.Animation.Effects,
+  Gostop.Board.Animation.Turn,
+  Gostop.Board.Controller.SeonGiri,
+  Gostop.Board.Avatar.Actor,
+  Gostop.Board.Avatar.Roster,
+  Gostop.Board.Render.Card,
+  Gostop.Board.Render.CapturedFan,
+  Gostop.Board.Render.ControlBar,
+  Gostop.Board.Render.FanPicker,
+  Gostop.Board.Dialog.Frame,
+  Gostop.Board.Render.Widgets,
+  Gostop.Board.Render.Overlay,
   Gostop.Board.SettingsStore,
-  Gostop.Dialog.ProgramInfo,
-  Gostop.Dialog.GoStop,
-  Gostop.Dialog.Shodang,
-  Gostop.Dialog.GwangSale,
-  Gostop.Dialog.Negotiation,
-  Gostop.Dialog.GameOver,
-  Gostop.Dialog.Settings,
-  Gostop.Dialog.MatchSetup,
-  Gostop.Canvas.Helper,
-  Gostop.Fonts,
+  Gostop.Board.Dialog.ProgramInfo,
+  Gostop.Board.Dialog.GoStop,
+  Gostop.Board.Dialog.Shodang,
+  Gostop.Board.Dialog.GwangSale,
+  Gostop.Board.Dialog.Negotiation,
+  Gostop.Board.Dialog.GameOver,
+  Gostop.Board.Dialog.Settings,
+  Gostop.Board.Dialog.MatchSetup,
+  Gostop.Draw.Canvas,
+  Gostop.Draw.Fonts,
   Gostop.FourPlayer,
-  Gostop.CardImages,
-  Gostop.Audio,
+  Gostop.Media.CardImages,
+  Gostop.Media.Audio,
   Gostop.SaveGame,
   Gostop.Board.Settlement;
 {$ENDREGION}
 
 type
-  // TDlgBtnKind 는 Gostop.Board.Widgets 유닛으로 이동(버튼 렌더러가 소유). uses 로 참조한다.
+  // TDlgBtnKind 는 Gostop.Board.Render.Widgets 유닛으로 이동(버튼 렌더러가 소유). uses 로 참조한다.
   // TDealFly 는 Gostop.Board.Animation 유닛으로 이동(딜 애니가 소유). uses 로 참조한다.
-  // TSeonStep·TGiriRite·TSeonPick 은 Gostop.Board.SeonGiri 유닛으로 이동(선뽑기·기리 흐름 소유). uses 로 참조.
+  // TSeonStep·TGiriRite·TSeonPick 은 Gostop.Board.Controller.SeonGiri 유닛으로 이동(선뽑기·기리 흐름 소유). uses 로 참조.
 
-  // TCapturedFanSpec 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 부채 렌더가 소유). uses 로 참조.
+  // TCapturedFanSpec 는 Gostop.Board.Render.CapturedFan 유닛으로 이동(획득패 부채 렌더가 소유). uses 로 참조.
 
   /// <summary>
   ///   고스톱 플레이 보드(FMX 커스텀 컨트롤). 2/3/4인 모드·좌석 배치(반시계)·렌더링·클릭 입력·AI 진행·
   ///   4인 광팔기 협상·고/스톱을 모두 담당한다. 사람은 항상 아래 자리, 나머지는 AI.
   /// </summary>
-  TGostopBoard = class(TControl, IAnimationHost, ITurnAnimHost)
-  strict private
-  type
-    // ─── 기능별 상태 묶음(보드 내부 전용 중첩 클래스) ───
-    // 유닛으로 추출한 컨트롤러(TGiriRite 등)와 달리 보드 밖에서 쓸 일이 없는 내부 세부라
-    // strict private 중첩으로 선언하고, 보드를 직접 참조한다(같은 유닛·같은 클래스 스코프).
-
-    /// <summary>
-    ///   효과 배너(쪽·따닥·폭탄·'한장 더~' 등) 큐 + 표시 페이싱. 배너를 순서대로 하나씩, 사이에
-    ///   짧은 공백(GAP)을 두고 보여준다 — 자체 타이머 소유. 큐가 다 비면 보드의 미뤄둔 정산창
-    ///   진입(MaybeBeginGameOver)을 잇는다.
-    /// </summary>
-    TEffectBanner = class
-    strict private
-    const
-      SHOW_MS = 1500;   // 배너 1건 표시 시간
-      GAP_MS = 300;     // 배너 사이 공백(서로 다른 이벤트임을 알 수 있게)
-    var
-      FBoard: TGostopBoard;
-      FGap: Boolean;             // 공백 구간 진행 중
-      FQueue: TArray<string>;
-      FQueueIdx: Integer;
-      FText: string;             // 현재 표시 중인 문구('' = 없음)
-      FTimer: TTimer;
-      procedure ShowNext;
-      procedure TimerTick(Sender: TObject);
-    public
-      constructor Create(const ABoard: TGostopBoard);
-      destructor Destroy; override;
-      /// <summary>표시·대기·공백 중 하나라도 진행 중인가(정산창 지연 판정용).</summary>
-      function  Busy: Boolean;
-      /// <summary>배너를 큐에 넣는다. 아무것도 진행 중이 아니면 즉시 표시를 시작한다.</summary>
-      procedure Enqueue(const AText: string);
-      /// <summary>표시·큐·타이머를 모두 정리한다(판 전환·타이틀 복귀).</summary>
-      procedure Reset;
-      /// <summary>현재 표시 중인 문구('' = 없음) — 렌더(DrawEffectBanner)가 읽는다.</summary>
-      property Text: string read FText;
-    end;
-
-    /// <summary>
-    ///   게임종료 팝업 방치 시 자동진행 카운트다운. 게임속도(배속)와 무관하게 절대 초(벽시계)로
-    ///   흐르며 — FMX 타이머는 UI가 바쁠 때 틱을 흘리므로 스톱워치 실측으로 뺀다 — 일시정지 구간은
-    ///   기준점을 당겨 제외한다. 만료되면 오링 여부에 따라 보드의 타이틀 복귀/다음 판 진행을 잇는다.
-    /// </summary>
-    TAutoAdvanceCountdown = class
-    strict private
-      FBoard: TGostopBoard;
-      FLastSec: Double;     // 직전 틱에서 읽은 경과 초(일시정지 구간을 빼기 위함)
-      FRemain: Single;      // 남은 시간(초, 실수 — 숫자 축소 애니메이션용)
-      FSw: TStopwatch;      // 벽시계(틱 누적이 아니라 실제 경과 시간)
-      FTimer: TTimer;
-      procedure TimerTick(Sender: TObject);
-    public
-      constructor Create(const ABoard: TGostopBoard);
-      destructor Destroy; override;
-      /// <summary>카운트다운 진행 중인가(정산 다이얼로그의 카운트다운 표시 여부).</summary>
-      function  Active: Boolean;
-      /// <summary>지정 초부터 카운트다운을 시작한다.</summary>
-      procedure Start(const ASeconds: Single);
-      /// <summary>카운트다운을 중지한다(버튼 클릭·판 정리).</summary>
-      procedure Stop;
-      /// <summary>남은 시간(초) — 정산 다이얼로그가 숫자 축소 애니메이션에 읽는다.</summary>
-      property Remain: Single read FRemain;
-    end;
-
-    /// <summary>
-    ///   대전 설정의 슬롯머신 릴. AI 행마다 타깃 아바타를 뽑아 릴을 돌리고(45ms 스텝, 마지막
-    ///   6스텝은 절반 속도로 감속), 행별 시차를 두고 타깃에 착지시킨다. 릴 표시값(Disp)·회전
-    ///   여부(Spinning)는 다이얼로그의 라이브 행 정보(MatchRowInfo)가 읽는다. 타깃 선정(중복
-    ///   회피)·설정 도메인(FSetupAvatar 등)은 보드 소유라 직접 읽고 쓴다.
-    /// </summary>
-    TSlotSpin = class
-    strict private
-      FBoard: TGostopBoard;
-      FDisp: array [0 .. 3] of Integer;     // 릴에 현재 표시 중인 아바타
-      FRemain: array [0 .. 3] of Integer;   // 남은 스핀 스텝(0=정지)
-      FTick: Integer;
-      FTimer: TTimer;
-      function  GetDisp(const ARow: Integer): Integer;
-      function  GetSpinning(const ARow: Integer): Boolean;
-      procedure TimerTick(Sender: TObject);
-    public
-      constructor Create(const ABoard: TGostopBoard);
-      destructor Destroy; override;
-      /// <summary>모든 릴을 초기화한다(표시 -1·정지) — 대전 설정 열기.</summary>
-      procedure Clear;
-      /// <summary>남은 릴을 즉시 타깃에 착지시키고 멈춘다(시작 확정).</summary>
-      procedure SettleAll;
-      /// <summary>AI 행에 새 타깃 아바타를 뽑고 릴을 돌린다(AOnlyRow>=0면 그 행만).</summary>
-      procedure Spin(const AOnlyRow: Integer = -1);
-      /// <summary>스핀을 멈춘다(취소 — 착지 확정 없음).</summary>
-      procedure Stop;
-      /// <summary>지정 행의 릴만 멈춘다(관전 해제로 그 행이 내 자리가 될 때).</summary>
-      procedure StopRow(const ARow: Integer);
-      /// <summary>릴에 현재 표시 중인 아바타(-1=없음).</summary>
-      property Disp[const ARow: Integer]: Integer read GetDisp;
-      /// <summary>이 행의 릴이 아직 돌고 있는가.</summary>
-      property Spinning[const ARow: Integer]: Boolean read GetSpinning;
-    end;
-
-    // ─── 아래 4종은 행위 없는 상태백(state bag) — 보드 내부 전용이라 공개 필드로 둔다 ───
-
-    /// <summary>쇼당(3인) 상태 묶음 — 성립(정산 대기)과 사람 수락/거절 대기. 플로우·다이얼로그는 보드 소유.</summary>
-    TShodangState = class
-    public
-      // 성립 상태(수락자 승리 시 거절자 독박 — 정산까지 유지, 세이브 직렬화 대상)
-      Active: Boolean;
-      Caller: Integer;
-      Accepter: Integer;
-      Decliner: Integer;
-
-      // AI 쇼당 → 사람 수락/거절 대기
-      Pending: Boolean;
-      PendCaller: Integer;
-      PendAiOpp: Integer;
-      PendAiAccept: Boolean;
-      Cards: TArray<string>;   // 공개할 위협 패(AssetId)
-    end;
-
-    /// <summary>사람 차례의 카드 선택 대기 상태 — 바닥 짝 선택과 뒤집기 선택.</summary>
-    TCardChoiceState = class
-    public
-      FloorActive: Boolean;                   // 바닥 짝 선택 대기(같은 월 2장 중 고르기)
-      HandIndex: Integer;                     // 선택 중인 손패 인덱스
-      Month: Integer;                         // 선택 중인 월
-      FlipActive: Boolean;                    // 뒤집기 선택 대기(가져갈 패 고르기)
-      FlipAssets: array [0 .. 1] of string;   // 뒤집기 선택지 2장(AssetId)
-    end;
-
-    /// <summary>4인 접기(빠지는 자리) 상태 — 안내 라벨·연출 대기분.</summary>
-    TFoldState = class
-    public
-      Pos: TSeatPos;           // 빠지는 자리(물리) — 안내 라벨용
-      Sold: Boolean;           // True=광 팔고 빠짐, False=포기(죽음) — 안내 라벨용
-      PendingCount: Integer;   // 협상에서 정해진 빠지는 자리의 손패 장수(연출 대기분)
-      PendingPos: TSeatPos;
-    end;
-
-    /// <summary>시드머니·전적·판돈 배수(물리 자리별, 판 간 지속 — 세이브 직렬화 대상).</summary>
-    TSeatLedger = class
-    public
-      Stakes: Integer;                           // 판돈 배수(나가리 시 다음 판 ×2 이월, 승부 나면 1)
-      Money: array [TSeatPos] of Integer;
-      Wins: array [TSeatPos] of Integer;
-      Losses: array [TSeatPos] of Integer;
-      GaveUpLast: array [TSeatPos] of Boolean;   // 연사: 직전 게임 포기 여부(4인, 좌석별)
-      /// <summary>이 자리가 오링(파산)인가.</summary>
-      function IsBroke(const APos: TSeatPos): Boolean;
-    end;
-
+  TGostopBoard = class(TControl, IGostopBoard)
   private
     FImages: TCardImageCache;
     FFeltTile: TBitmap;
     FFeltBrush: TBrush;   // 펠트 타일 브러시(1회 구성 재사용 — 매 프레임 Bitmap 대입=픽셀 복사 회피)
-    FRoster: TAvatarRoster;                     // 아바타 에셋 풀 소유·지연 로드(Gostop.Board.AvatarRoster)
+    FRoster: TAvatarRoster;                     // 아바타 에셋 풀 소유·지연 로드(Gostop.Board.Avatar.Roster)
     FSeatAvatar: array [TSeatPos] of Integer;   // 자리별 배정(풀 인덱스, -1=미배정)
     FHumanAvatarIdx: Integer;                   // 사람이 고른 아바타(-1=랜덤). 매치 간 유지
     FAvatarPicking: Boolean;                    // 아바타 선택 오버레이 표시 중
@@ -263,23 +124,22 @@ type
     FCreditRect: TRectF;       // 우하단 제작자 크레딧(클릭=GitHub)
     FOnExitRequest: TNotifyEvent;
 
-    // 프로그램 정보 다이얼로그(타이틀 화면 전용) — 자기완결 컴포넌트로 분리(Gostop.Dialog.ProgramInfo).
+    // 프로그램 정보 다이얼로그(타이틀 화면 전용) — 자기완결 컴포넌트로 분리(Gostop.Board.Dialog.ProgramInfo).
     // 최초 열 때 생성해 보드 자식으로 얹고, 이후엔 Popup/Dismiss 로 표시/숨김만 한다.
     FInfoDlg: TProgramInfoDialog;
 
-    // 새게임(설정) — 인원수·난이도·아바타 선택. 자기완결 다이얼로그(Gostop.Dialog.Settings)로 분리.
+    // 새게임(설정) — 인원수·난이도·아바타 선택. 자기완결 다이얼로그(Gostop.Board.Dialog.Settings)로 분리.
     // 아바타 피커는 보드-그림 유지(아바타 카드 클릭 시 이 다이얼로그가 숨고 피커가 뜬다 — 교대 표시).
     FConfig: TGameConfig;        // 게임 룰·플레이어 설정(피박/광박/고박/보너스/금액/시드/난이도)
     FSettingsDlg: TSettingsDialog;
 
-    // 대전 설정 — 슬롯머신 연출로 AI 배정, 관전 모드. 자기완결 다이얼로그(Gostop.Dialog.MatchSetup).
+    // 대전 설정 — 슬롯머신 연출로 AI 배정, 관전 모드. 자기완결 다이얼로그(Gostop.Board.Dialog.MatchSetup).
     // 슬롯 스핀·배정·시작 로직은 보드 유지, 표시 행·관전 상태는 라이브 접근자로 다이얼로그에 전달.
     FMatchSetupOpen: Boolean;                    // 대전 설정 진행 중(슬롯 타이머 게이트)
     FMatchSetupDlg: TMatchSetupDialog;
     FSetupCount: Integer;                        // 시작할 인원(2/3/4)
     FSetupHumanRow: Integer;                     // 내 시트 행(0-기반), -1 = 관전(전원 AI)
-    FSetupAvatar: array [0 .. 3] of Integer;     // 행별 배정 아바타(릴 타깃)
-    FSlot: TSlotSpin;                            // 슬롯머신 릴(스텝·감속·착지·타이머는 클래스가 소유)
+    FSlot: TSlotSpin;                            // 슬롯머신 릴 컨트롤러(타깃·스텝·타이머 소유 — Gostop.Board.Controller.SlotSpin)
 
     // 매치 배치(대전 설정 결과, 매치 동안 유지)
     FSpectator: Boolean;                         // 관전 모드(사람 없음, 전원 AI)
@@ -344,17 +204,16 @@ type
     FFold: TFoldState;   // 빠지는 자리·광판매 여부·연출 대기분(안내 라벨·연출 시작 파라미터)
 
     // 광 판매 발표(협상 후 광을 판 경우: 판 광 패 발표) — 렌더/클릭은 자기완결 다이얼로그(FGwangDlg),
-    // FGwangShow 는 발표 진행 중 게이팅 플래그(입력·busy 가드), FGwangTimer 는 자동진행 유지.
-    FGwangShow: Boolean;
+    // 게이팅·자동진행 타이머는 TGwangSaleShow 컨트롤러가 소유.
+    FGwangSale: TGwangSaleShow;
     FGwangCards: TArray<THwatuCard>;   // 판매자가 판 광 패
-    FGwangTimer: TTimer;               // 발표 후 자동 진행
     FGwangDlg: TGwangSaleDialog;       // 발표 다이얼로그(자기완결 컴포넌트)
 
     // 오링(파산) 좌석 신규 플레이어 교체 연출(최대 동시 2명, 화면 밖에서 등장→빈자리로).
     // 진행·렌더는 TSeatEntranceAnimation(애니 매니저)이 맡고, 여기서는 입력·렌더 게이팅만 한다.
     FReplacing: Boolean;   // 등장 연출 진행 중(입력 차단·게임오버 억제 가드)
 
-    // 딜 전 의식(기리·선 뽑기) — 상태 머신·타이머는 Gostop.Board.SeonGiri 컨트롤러가 소유(보드 소유·해제).
+    // 딜 전 의식(기리·선 뽑기) — 상태 머신·타이머는 Gostop.Board.Controller.SeonGiri 컨트롤러가 소유(보드 소유·해제).
     // 보드에는 렌더 히트 rect 만 남는다(TFanPicker/DrawSeonPick 이 채우고 MouseDown 이 소비).
     FGiriRite: TGiriRite;                          // 기리(딜 전 말번 커팅) 컨트롤러
     FGiriRects: TList<TRectF>;                     // 기리 카드 클릭 영역
@@ -385,10 +244,8 @@ type
     FNagariAnim: TNagariAnimation;   // 진행 중인 나가리 연출(없으면 nil). 바닥패 스킵·정산 지연 판정에 쓴다
     FNagariAnimDone: Boolean;        // 이번 판에서 이미 나가리 연출을 시작했는지(중복 방지)
 
-    // 표준 다이얼로그(DrawStdDialog) 등장 팝인 애니메이션 — 모든 팝업에 공용
-    FDialogPopTimer: TTimer;
-    FDialogPopT: Single;         // 0~1, 현재 다이얼로그의 등장 진행도(1=정착)
-    FDialogPopKey: string;       // 마지막에 그린 다이얼로그 식별 키(제목+크기) — 바뀌면 새로 등장한 것으로 판단
+    // 표준 다이얼로그(DrawStdDialog) 등장 팝인 — 키 감지·진행은 TDialogPop 컨트롤러가 소유(모든 팝업 공용)
+    FDialogPop: TDialogPop;
     FDialogPreMatrix: TMatrix;   // DrawStdDialog 진입 전 매트릭스(EndStdDialog에서 복원)
 
     // 딜(패 돌리기) 단계 게이팅 플래그(입력·렌더 가드). 실제 연출은 TDealAnimation(매니저)
@@ -398,13 +255,13 @@ type
     FShuffling: Boolean;
 
     // 턴 애니메이션(놓기→뒤집기→먹기). 진행·표시용 상태(Display)·플라이어 렌더는
-    // TTurnAnimation(Gostop.Board.TurnAnim, 매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil).
+    // TTurnAnimation(Gostop.Board.Animation.Turn, 매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil).
     // 진행 중이면 RState 가 애니의 Display 를 읽고, 입력·오버레이는 Assigned(FTurnAnim)으로 게이팅한다.
     FTurnAnim: TTurnAnimation;
     FClickRect: TRectF;             // 사람이 클릭한 손패 rect(놓기 애니 출발점)
 
     // 특수 상황(쪽·따닥·싹쓸이·폭탄·흔들기·뻑·총통 등) 배너 — 큐·페이싱·타이머는 TEffectBanner
-    // (strict private 중첩 클래스)가 소유. 여기는 이벤트 수집 목록과 배너 객체만 둔다.
+    // (Gostop.Board.Controller.EffectBanner)가 소유. 여기는 이벤트 수집 목록과 배너 객체만 둔다.
     FTurnEvents: TList<TPlayEvent>;
     FEffect: TEffectBanner;
     // 좌석별 자기완결 아바타 액터(표정 상태·전환 애니를 스스로 관리). 화난 표정 등은
@@ -452,15 +309,12 @@ type
     procedure FoldSitOutThenPlay;
     procedure DrawSitOutFold;
     procedure ShowGwangSaleDialog;
-    procedure GwangTimerTick(Sender: TObject);
-    procedure FinishGwangSale;
     function  ActivePhysicalSeats: TArray<TSeatPos>;
     function  PickReplacementAvatar(const AExtraExclude: Integer): Integer;
     function  SeatAvatarRect(const APos: TSeatPos): TRectF;
     procedure BeginSeatReplacement(const AStartPos: TSeatPos);
     procedure NegAnimTick(Sender: TObject);
     procedure ProceedAfterSeon;
-    procedure BeginSeonPick;
     function  MalbeonPos: TSeatPos;
     procedure RequestGiri(const ADeck: TDeck; const AProceed: TProc<TDeck>);
     function  FanGeometry: TFanGeometry;
@@ -483,12 +337,16 @@ type
     procedure StartTurnAnimation(const ABefore: TGameState; const AOnDone: TProc);
     procedure DrawEffectBanner;
     procedure BeginNagariAnim;
-    // IAnimationHost 구현(Gostop.Board.Animation) — 나머지(CenterRegion·CardSize·ShakeOffsetX·
-    // DrawCardRotated·BeginShakeEffect)는 기존 메서드가 그대로 인터페이스 계약을 만족한다.
+    // IGostopBoard(⊃ IAnimationHost) 구현 — 나머지(CenterRegion·CardSize·ShakeOffsetX·DrawCardRotated·
+    // BeginShakeEffect·CapturedAnchor·CardCenterInFloor·CollectTurnEffects·QueueEffect·SeatDisplayName)는
+    // 기존 메서드가 그대로 인터페이스 계약을 만족한다.
     function  GetCanvas: TCanvas;
     function  GetGameSpeed: Single;
+    function  GiriCutPoint(const ACutIndex: Integer): TPointF;
+    procedure NotifyStateChanged;
     procedure PlaySound(const AName: string);
     procedure RequestRepaint;
+    procedure SetStatus(const AText: string);
     procedure BeginShakeEffect(const AAmplitude: Single = 1.0);
     function  ShakeOffsetX: Single;
     procedure ForceSpeech(const ASeat: TSeatPos; const AText: string);
@@ -512,10 +370,6 @@ type
     procedure DrawCapturedFanV(const APile: TList<THwatuCard>; const ACX, ATopY, ABottomY, AScale, AAngle: Single;
       const AAnchorBottom: Boolean = False; const AReverse: Boolean = False; const ABadgeDir: Integer = 1;
       const AGukjinAsPi: Boolean = False; const ASkipPileIndex: Integer = -1);
-    function  CapturedFanLayout(const APile: TList<THwatuCard>; const AX, ARight, AScale: Single;
-      const AAnchorRight, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
-    function  CapturedFanLayoutV(const APile: TList<THwatuCard>; const ATopY, ABottomY, AScale: Single;
-      const AAnchorBottom, AReverse, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
     function  CapturedFanSpec(const APos: TSeatPos; const AIsHuman: Boolean): TCapturedFanSpec;
     procedure BeginGukjinMove;
     function  GukjinSlotRect(const AGameIndex, APileIndex: Integer; const AGukjinAsPi: Boolean): TRectF;
@@ -525,9 +379,7 @@ type
       const ARaiseIds: TArray<string> = nil);
     procedure DrawPlayerPanel(const APos: TSeatPos);
     procedure DrawPanels;
-    procedure GenerateAvatars;
     procedure LoadAvatarPool;
-    procedure LoadSkillAvatarPool;
     function  ResultAvatarBitmap(const AAvatarIdx: Integer; const AIsWinner, AIsPenalized: Boolean): TBitmap;
     function  NormalAvatarBitmap(const AAvatarIdx: Integer): TBitmap;
     procedure AssignAvatars;
@@ -535,11 +387,10 @@ type
     procedure DrawAvatarPicker;
     procedure DrawControlBar;
     procedure PaintGame;
-    procedure DrawPauseOverlay;
     procedure DrawTitleMenu;
     procedure OpenHelpDoc(const AFileName: string);
     procedure ShowSettingsDialog;
-    // 선택형 아바타 카드 렌더는 Gostop.Board.CardRender(TSelectCardRender)로 분리됨
+    // 선택형 아바타 카드 렌더는 Gostop.Board.Render.Card(TSelectCardRender)로 분리됨
     function  CfgScore: TScoreOptions;
     function  CfgRules: TRuleSet;
     function  CfgDeckOptions: TDeckOptions;
@@ -550,10 +401,8 @@ type
     function  MatchRowInfo(const ARow: Integer): TMatchRowInfo;
     procedure ToggleSpectator;
     procedure StartMatchFromSetup;
-    procedure ComputeRowPos;
     function  PickUnusedAvatar: Integer;
     function  AvatarName(const AIndex: Integer): string;
-    function  AvatarStat(const AIndex: Integer; const AStat: Integer): Integer;
     procedure RollSeatLuck;
     function  SeatDisplayName(const APos: TSeatPos): string;
     procedure SetVolumeFromX(const AX: Single);
@@ -582,7 +431,6 @@ type
     procedure ShowShodangDialog;
     function  DrawStdDialog(const ATitle: string; const AWidth, AHeight: Single): TRectF;
     procedure EndStdDialog;
-    procedure DialogPopTick(Sender: TObject);
     function  AdjustColor(const AColor: TAlphaColor; const ADelta: Integer): TAlphaColor;
     function  HotZoneAt(const APoint: TPointF): TRectF;
     function  IsHot(const ARect: TRectF): Boolean;
@@ -663,7 +511,7 @@ begin
   Result := Integer(LH and $3F) - 32;
 end;
 
-// CardSortKey·CapturedGroup 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 정렬/분류가 소유).
+// CardSortKey·CapturedGroup 는 Gostop.Board.Render.CapturedFan 유닛으로 이동(획득패 정렬/분류가 소유).
 // CardSortKey 는 손패 정렬(아래 SortedIndices)도 쓰는 공용 순수 함수라 유닛 interface 로 노출됨 — uses 참조.
 
 function SortedIndices(const AList: TList<THwatuCard>): TArray<Integer>;
@@ -689,7 +537,7 @@ begin
   end;
 end;
 
-// CardsRemoved/CardsAdded/RemoveCardByAsset/EventSoundPriority 는 Gostop.Board.TurnAnim 유닛으로
+// CardsRemoved/CardsAdded/RemoveCardByAsset/EventSoundPriority 는 Gostop.Board.Animation.Turn 유닛으로
 // 이동(턴 애니가 소유하는 상태 차이 계산·사운드 우선순위).
 
 // 특수 상황 이벤트 → 배너 문구('' = 배너 없음)
@@ -757,347 +605,19 @@ begin
   end;
 end;
 
-// SortIndexList 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 정렬이 소유).
-
-{$REGION 'TGostopBoard.TEffectBanner'}
-constructor TGostopBoard.TEffectBanner.Create(const ABoard: TGostopBoard);
-begin
-  inherited Create;
-  FBoard := ABoard;
-  FTimer := TTimer.Create(nil);
-  FTimer.Enabled := False;
-  FTimer.OnTimer := TimerTick;
-end;
-
-destructor TGostopBoard.TEffectBanner.Destroy;
-begin
-  FTimer.Free;
-  inherited Destroy;
-end;
-
-function TGostopBoard.TEffectBanner.Busy: Boolean;
-begin
-  Result := (FText <> '') or FGap or (Length(FQueue) > 0) or FTimer.Enabled;
-end;
-
-procedure TGostopBoard.TEffectBanner.Enqueue(const AText: string);
-begin
-  if AText = '' then
-  begin
-    Exit;
-  end;
-
-  // 지금 아무것도 표시/대기 중이 아니면(빈 큐 + 타이머 꺼짐) 바로 시작, 아니면 큐에 쌓아 순서를 지킴
-  var LWasIdle := (FText = '') and (not FGap) and (not FTimer.Enabled);
-  FQueue := FQueue + [AText];
-  if LWasIdle then
-  begin
-    ShowNext;
-  end;
-end;
-
-procedure TGostopBoard.TEffectBanner.Reset;
-begin
-  FText := '';
-  FQueue := nil;
-  FQueueIdx := 0;
-  FGap := False;
-  FTimer.Enabled := False;
-end;
-
-procedure TGostopBoard.TEffectBanner.ShowNext;
-begin
-  if FQueueIdx > High(FQueue) then
-  begin
-    FText := '';
-    FQueue := nil;
-    FQueueIdx := 0;
-    Exit;
-  end;
-
-  FText := FQueue[FQueueIdx];
-  Inc(FQueueIdx);
-  FGap := False;
-  FTimer.Interval := SHOW_MS;
-  FTimer.Enabled := False;
-  FTimer.Enabled := True;
-end;
-
-procedure TGostopBoard.TEffectBanner.TimerTick(Sender: TObject);
-begin
-  if FBoard.FPaused then
-  begin
-    Exit;
-  end;
-
-  FTimer.Enabled := False;
-
-  if FGap then
-  begin
-    // 공백 구간이 끝났으면 다음 이벤트 배너를 이어서 표시
-    ShowNext;
-  end
-  else
-  begin
-    FText := '';
-    if FQueueIdx <= High(FQueue) then
-    begin
-      // 보여줄 배너가 더 있으면 곧바로 잇지 않고 짧은 공백을 둬 서로 다른 이벤트임을 알 수 있게 한다
-      FGap := True;
-      FTimer.Interval := GAP_MS;
-      FTimer.Enabled := True;
-    end
-    else
-    begin
-      FQueue := nil;
-      FQueueIdx := 0;
-      FBoard.MaybeBeginGameOver;   // 배너가 다 끝났으니 미뤄둔 정산창이 있으면 지금 띄운다
-    end;
-  end;
-
-  FBoard.Repaint;
-end;
-{$ENDREGION}
-
-{$REGION 'TGostopBoard.TAutoAdvanceCountdown'}
-constructor TGostopBoard.TAutoAdvanceCountdown.Create(const ABoard: TGostopBoard);
-begin
-  inherited Create;
-  FBoard := ABoard;
-  FTimer := TTimer.Create(nil);
-  FTimer.Interval := 16;   // ~60fps(숫자 축소 애니메이션용)
-  FTimer.Enabled := False;
-  FTimer.OnTimer := TimerTick;
-end;
-
-destructor TGostopBoard.TAutoAdvanceCountdown.Destroy;
-begin
-  FTimer.Free;
-  inherited Destroy;
-end;
-
-function TGostopBoard.TAutoAdvanceCountdown.Active: Boolean;
-begin
-  Result := FTimer.Enabled;
-end;
-
-procedure TGostopBoard.TAutoAdvanceCountdown.Start(const ASeconds: Single);
-begin
-  FRemain := ASeconds;
-  FSw := TStopwatch.StartNew;
-  FLastSec := 0;
-  FTimer.Enabled := True;
-end;
-
-procedure TGostopBoard.TAutoAdvanceCountdown.Stop;
-begin
-  FTimer.Enabled := False;
-end;
-
-// 게임종료 팝업 방치 카운트다운. 다 되면 자동진행(오링된 휴먼이면 타이틀로, 아니면 새게임)
-procedure TGostopBoard.TAutoAdvanceCountdown.TimerTick(Sender: TObject);
-begin
-  if FBoard.FPaused then
-  begin
-    // 멈춰 있는 동안은 시간이 흐르지 않게 기준점만 현재로 당겨 둔다
-    FLastSec := FSw.Elapsed.TotalSeconds;
-    Exit;
-  end;
-
-  if (FBoard.FGame = nil) or (FBoard.FGame.Phase <> gpFinished) then
-  begin
-    FTimer.Enabled := False;
-    Exit;
-  end;
-
-  // 게임속도(배속)와 무관하게 절대 초로 흘러야 함(속도를 올려도 다음 판까지 기다리는
-  // 시간이 짧아지지 않게) — 다른 애니메이션과 달리 배속을 곱하지 않는다.
-  //
-  // 타이머 간격을 그대로 빼면 안 된다. FMX 타이머는 UI가 바쁠 때(AI 연산·리페인트) 틱을
-  // 흘려버려서, 16ms씩 누적하면 5초 카운트다운이 실제로는 그보다 오래 걸린다.
-  // 스톱워치로 실제 경과 시간을 재서 빼야 표시되는 초가 진짜 초가 된다.
-  var LNow := FSw.Elapsed.TotalSeconds;
-  FRemain := FRemain - (LNow - FLastSec);
-  FLastSec := LNow;
-  if FRemain > 0 then
-  begin
-    FBoard.Repaint;
-    Exit;
-  end;
-
-  FTimer.Enabled := False;
-  var LHumanBroke := (not FBoard.FSpectator) and (FBoard.FHumanIndex >= 0) and (FBoard.FLedger.IsBroke(spBottom));
-  if LHumanBroke then
-  begin
-    FBoard.GameOverQuit;
-  end
-  else
-  begin
-    FBoard.GameOverContinue;
-  end;
-end;
-{$ENDREGION}
-
-{$REGION 'TGostopBoard.TSeatLedger'}
-function TGostopBoard.TSeatLedger.IsBroke(const APos: TSeatPos): Boolean;
-begin
-  Result := Money[APos] <= 0;
-end;
-{$ENDREGION}
-
-{$REGION 'TGostopBoard.TSlotSpin'}
-constructor TGostopBoard.TSlotSpin.Create(const ABoard: TGostopBoard);
-begin
-  inherited Create;
-  FBoard := ABoard;
-  FTimer := TTimer.Create(nil);
-  FTimer.Interval := 45;   // 릴 1스텝 간격
-  FTimer.Enabled := False;
-  FTimer.OnTimer := TimerTick;
-end;
-
-destructor TGostopBoard.TSlotSpin.Destroy;
-begin
-  FTimer.Free;
-  inherited Destroy;
-end;
-
-procedure TGostopBoard.TSlotSpin.Clear;
-begin
-  for var R := Low(FDisp) to High(FDisp) do
-  begin
-    FDisp[R] := -1;
-    FRemain[R] := 0;
-  end;
-
-  FTimer.Enabled := False;
-end;
-
-function TGostopBoard.TSlotSpin.GetDisp(const ARow: Integer): Integer;
-begin
-  Result := FDisp[ARow];
-end;
-
-function TGostopBoard.TSlotSpin.GetSpinning(const ARow: Integer): Boolean;
-begin
-  Result := FRemain[ARow] > 0;
-end;
-
-procedure TGostopBoard.TSlotSpin.SettleAll;
-begin
-  FTimer.Enabled := False;
-  for var R := 0 to FBoard.FSetupCount - 1 do
-  begin
-    if (R <> FBoard.FSetupHumanRow) and (FRemain[R] > 0) then
-    begin
-      FRemain[R] := 0;
-      FDisp[R] := FBoard.FSetupAvatar[R];
-    end;
-  end;
-end;
-
-// 스핀 시작: AI 행에 새 타깃 아바타를 뽑고 릴을 돌린다(AOnlyRow>=0면 그 행만)
-procedure TGostopBoard.TSlotSpin.Spin(const AOnlyRow: Integer);
-begin
-  FBoard.LoadAvatarPool;
-  if FBoard.FRoster.Pool.Count = 0 then
-  begin
-    Exit;
-  end;
-
-  for var R := 0 to FBoard.FSetupCount - 1 do
-  begin
-    if R = FBoard.FSetupHumanRow then
-    begin
-      FBoard.FSetupAvatar[R] := -1;
-      FRemain[R] := 0;
-      Continue;
-    end;
-
-    if (AOnlyRow >= 0) and (R <> AOnlyRow) then
-    begin
-      Continue;
-    end;
-
-    FBoard.FSetupAvatar[R] := -1;   // 먼저 비워 중복 회피 계산에서 제외
-    FBoard.FSetupAvatar[R] := FBoard.PickUnusedAvatar;
-    FDisp[R] := Random(FBoard.FRoster.Pool.Count);
-    FRemain[R] := 14 + R * 5 + Random(4);   // 행마다 시차를 두고 멈춤(예전보다 짧게)
-  end;
-
-  FTick := 0;
-  FTimer.Enabled := True;
-  TGostopAudio.Instance.Play('card_deal');
-end;
-
-procedure TGostopBoard.TSlotSpin.Stop;
-begin
-  FTimer.Enabled := False;
-end;
-
-procedure TGostopBoard.TSlotSpin.StopRow(const ARow: Integer);
-begin
-  FRemain[ARow] := 0;
-end;
-
-procedure TGostopBoard.TSlotSpin.TimerTick(Sender: TObject);
-begin
-  if FBoard.FPaused then
-  begin
-    Exit;
-  end;
-
-  if not FBoard.FMatchSetupOpen then
-  begin
-    FTimer.Enabled := False;
-    Exit;
-  end;
-
-  Inc(FTick);
-  var LSpinning := False;
-  for var R := 0 to FBoard.FSetupCount - 1 do
-  begin
-    if FRemain[R] <= 0 then
-    begin
-      Continue;
-    end;
-
-    // 마지막 6스텝은 절반 속도로 감속(슬롯머신 느낌)
-    if (FRemain[R] > 6) or ((FTick and 1) = 0) then
-    begin
-      Dec(FRemain[R]);
-      if FRemain[R] = 0 then
-      begin
-        FDisp[R] := FBoard.FSetupAvatar[R];   // 타깃에 착지
-        TGostopAudio.Instance.Play('card_place');
-      end
-      else
-      begin
-        FDisp[R] := (FDisp[R] + 1) mod FBoard.FRoster.Pool.Count;
-      end;
-    end;
-
-    if FRemain[R] > 0 then
-    begin
-      LSpinning := True;
-    end;
-  end;
-
-  if not LSpinning then
-  begin
-    FTimer.Enabled := False;
-  end;
-
-  FBoard.Repaint;
-end;
-{$ENDREGION}
+// SortIndexList 는 Gostop.Board.Render.CapturedFan 유닛으로 이동(획득패 정렬이 소유).
 
 {$REGION 'TGostopBoard'}
 constructor TGostopBoard.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   HitTest := True;
-  // 상태백(중첩 클래스) — 필드만 담는 묶음이라 기본 0 초기화로 충분
+
+  // 클래스에는 IGostopBoard 만 나열돼 있어 조상(IAnimationHost) 타입 파라미터에 Self 를 직접 줄 수
+  // 없다(E2010) — 하위 인터페이스 변수를 거치면 조상으로의 할당이 허용된다(인터페이스 간 호환)
+  var LHost: IGostopBoard := Self;
+
+  // 상태백(Gostop.Board.State) — 필드만 담는 묶음이라 기본 0 초기화로 충분
   FShodang := TShodangState.Create;
   FChoice := TCardChoiceState.Create;
   FFold := TFoldState.Create;
@@ -1110,40 +630,7 @@ begin
   FStatus := '새 게임을 시작하세요';
   FGiriRects := TList<TRectF>.Create;
   FGiriRite := TGiriRite.Create(Self);
-  // 컷 인덱스(-1=퉁) → 카드들이 모여들 지점. 히트 rect(FGiriRects/FBtnTung)는 보드 소유라 보드가 답한다
-  FGiriRite.OnCutPoint :=
-    function(AIndex: Integer): TPointF
-    begin
-      if (AIndex >= 0) and (AIndex < FGiriRects.Count) then
-      begin
-        var LR := FGiriRects[AIndex];
-        Result := PointF((LR.Left + LR.Right) / 2, (LR.Top + LR.Bottom) / 2);
-      end
-      else
-      begin
-        Result := PointF((FBtnTung.Left + FBtnTung.Right) / 2, (FBtnTung.Top + FBtnTung.Bottom) / 2);
-      end;
-    end;
-  FGiriRite.OnStateChanged :=
-    procedure
-    begin
-      if Assigned(FOnStateChanged) then
-      begin
-        FOnStateChanged(Self);
-      end;
-    end;
   FSeonPick := TSeonPick.Create(Self);
-  FSeonPick.OnPosLabel :=
-    function(APos: TSeatPos): string
-    begin
-      Result := SeonPosLabel(APos);
-    end;
-  FSeonPick.OnStatus :=
-    procedure(AText: string)
-    begin
-      FStatus := AText;
-    end;
-  FSeonPick.OnStateChanged := FGiriRite.OnStateChanged;
   FSeonPick.OnFinish :=
     procedure(AWinner: TSeatPos)
     begin
@@ -1163,12 +650,14 @@ begin
   FAiTimer.Enabled := False;
   FAiTimer.OnTimer := AiTimerTick;
   FTurnEvents := TList<TPlayEvent>.Create;
-  FEffect := TEffectBanner.Create(Self);
+  FEffect := TEffectBanner.Create(LHost);
+  FEffect.OnDrained :=
+    procedure
+    begin
+      MaybeBeginGameOver;   // 배너가 다 끝났으니 미뤄둔 정산창이 있으면 지금 띄운다
+    end;
   FLastSpeechGameIndex := -1;
-  FDialogPopTimer := TTimer.Create(Self);
-  FDialogPopTimer.Interval := 16;   // ~60fps
-  FDialogPopTimer.Enabled := False;
-  FDialogPopTimer.OnTimer := DialogPopTick;
+  FDialogPop := TDialogPop.Create(LHost);
   FBonusRects := TList<TRectF>.Create;
   FAvatarRects := TList<TRectF>.Create;
   FHumanAvatarIdx := -1;
@@ -1178,19 +667,44 @@ begin
     FSeatSkill[LP] := 70;
   end;
 
-  FSlot := TSlotSpin.Create(Self);
-  FGwangTimer := TTimer.Create(Self);
-  FGwangTimer.Interval := 2600;   // 광 판매 발표 표시 시간
-  FGwangTimer.Enabled := False;
-  FGwangTimer.OnTimer := GwangTimerTick;
-  FCountdown := TAutoAdvanceCountdown.Create(Self);
+  FSlot := TSlotSpin.Create(LHost, FRoster);
+  FSlot.OnPickTarget :=
+    function: Integer
+    begin
+      Result := PickUnusedAvatar;   // 사람 아바타·기존 타깃(FSlot.Target) 중복 회피
+    end;
+  FGwangSale := TGwangSaleShow.Create(LHost);
+  FGwangSale.OnFinished :=
+    procedure
+    begin
+      if Assigned(FGwangDlg) then
+      begin
+        FGwangDlg.Visible := False;   // 다이얼로그 숨김(흔들림 타이머는 스스로 멈춘다)
+      end;
+
+      FoldSitOutThenPlay;   // 판 광 패 발표가 끝났으니 그 자리 손패를 뒷패로 합치는 연출
+    end;
+  FCountdown := TAutoAdvanceCountdown.Create(LHost);
+  FCountdown.OnExpired :=
+    procedure
+    begin
+      // 방치 자동진행: 오링된 휴먼이면 타이틀로, 아니면 다음 판
+      if (not FSpectator) and (FHumanIndex >= 0) and FLedger.IsBroke(spBottom) then
+      begin
+        GameOverQuit;
+      end
+      else
+      begin
+        GameOverContinue;
+      end;
+    end;
   FNegAnimTimer := TTimer.Create(Self);
   FNegAnimTimer.Interval := 33;   // ~30fps 흔들림
   FNegAnimTimer.Enabled := False;
   FNegAnimTimer.OnTimer := NegAnimTick;
   FShakeAnim := nil;
 
-  FAnimMgr := TAnimationManager.Create(Self);   // Self 를 IAnimationHost 로 전달
+  FAnimMgr := TAnimationManager.Create(LHost);
   for var LP := Low(TSeatPos) to High(TSeatPos) do
   begin
     FAvatarActors[LP] := TAvatarActor.Create(FAnimMgr);   // 매니저 생성 뒤에 주입
@@ -1233,6 +747,8 @@ begin
   FreeAndNil(FEffect);     // 배너 큐·내부 타이머 함께 해제
   FreeAndNil(FCountdown);  // 카운트다운 내부 타이머 함께 해제
   FreeAndNil(FSlot);       // 슬롯 릴 내부 타이머 함께 해제
+  FreeAndNil(FDialogPop);
+  FreeAndNil(FGwangSale);
   FreeAndNil(FShodang);
   FreeAndNil(FChoice);
   FreeAndNil(FFold);
@@ -1320,12 +836,7 @@ begin
   FNagariAnim := nil;
   FNagariAnimDone := False;
 
-  if Assigned(FGwangTimer) then
-  begin
-    FGwangTimer.Enabled := False;
-  end;
-
-  FGwangShow := False;
+  FGwangSale.Reset;
   FCountdown.Stop;
 
   FMoneyAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제
@@ -1474,7 +985,9 @@ begin
   // 새 매치는 '밤일낮장'으로 선을 뽑는다. '다음게임'(이어가기)은 승자가 선이므로 바로 진행.
   if ANewMatch then
   begin
-    BeginSeonPick;
+    // 선 뽑기 시작 — 흐름·타이머는 TSeonPick 소유. 확정 시 OnFinish(생성자 배선)가
+    // FNextStartPos 설정 + ProceedAfterSeon 을 이어간다
+    FSeonPick.Start(SeonActivePositions, FSpectator);
   end
   else
   begin
@@ -1507,7 +1020,7 @@ end;
 // 그 기준으로 카드 크기·부채각·패널 폭을 고정해 두고, 장수가 적은 보너스 뽑기도 그대로 재사용한다.
 // 그러면 장수가 적을 때 카드가 커지거나 배치가 흔들리지 않고, 남는 공간만 좌우로 비워진 채 가운데 정렬된다.
 // 부채꼴 오버레이(기리·보너스뽑기) 공용 레이아웃 — 덱 옵션의 참조 장수를 뽑아 TFanPicker 에 위임.
-// 실제 수치 계산·패널 폭은 Gostop.Board.FanPicker 가 소유한다.
+// 실제 수치 계산·패널 폭은 Gostop.Board.Render.FanPicker 가 소유한다.
 function TGostopBoard.FanGeometry: TFanGeometry;
 begin
   var LRefCount := 48;
@@ -1521,7 +1034,7 @@ begin
 end;
 
 // 기리 화면: 말번(커팅 권리자) 아바타 + 셔플된 뒷패 부채꼴. 카드 클릭=그 위치 컷, 퉁=그대로.
-// 렌더 본문은 Gostop.Board.FanPicker(TFanPicker.Draw)로 분리됨 — 여기서는 애니 상태를 모델로 뽑아
+// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPicker.Draw)로 분리됨 — 여기서는 애니 상태를 모델로 뽑아
 // 넘기고, 카드 클릭 판정 rect(FGiriRects)와 퉁 버튼 rect(FBtnTung)를 돌려받는다.
 procedure TGostopBoard.DrawGiri;
 begin
@@ -1627,13 +1140,6 @@ begin
   Result := SeatDisplayName(APos);
 end;
 
-// 선 뽑기(밤일낮장) 시작 — 흐름·타이머는 TSeonPick 컨트롤러가 소유. 경합 자리와 관전 여부만 넘긴다.
-// 확정 시 OnFinish(생성자에서 배선)가 FNextStartPos 설정 + ProceedAfterSeon 을 이어간다.
-procedure TGostopBoard.BeginSeonPick;
-begin
-  FSeonPick.Start(SeonActivePositions, FSpectator);
-end;
-
 procedure TGostopBoard.DrawSeonPick;
 begin
   // 자리 영역(포커테이블식) — 선 확정 자리는 강조
@@ -1728,7 +1234,7 @@ begin
   FStatus := '패를 섞는 중...';
   TGostopAudio.Instance.Play('card_deal');
 
-  var LAnim := TShuffleAnimation.Create(Self);
+  var LAnim := TShuffleAnimation.Create;
   LAnim.OnDone :=
     procedure
     begin
@@ -1878,7 +1384,7 @@ begin
   FStatus := '패를 나누는 중...';
   TGostopAudio.Instance.Play('card_deal');
 
-  var LAnim := TDealAnimation.Create(Self, LFliesArr);
+  var LAnim := TDealAnimation.Create(LFliesArr);
   LAnim.OnDone :=
     procedure
     begin
@@ -1955,7 +1461,7 @@ end;
 
 // 보너스 뽑기 오버레이: 현재 차례 플레이어 아바타 + 남은 뒷패 부채꼴(클릭 선택). 집은 카드는 자리로
 // 비행한다(비행 목적지=SeatCardArea 는 패널 밖이라 여전히 보드가 좌표를 계산해 모델로 넘긴다).
-// 렌더 본문은 Gostop.Board.FanPicker(TFanPicker.Draw)로 분리됨(기리와 동일 레이아웃 공유).
+// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPicker.Draw)로 분리됨(기리와 동일 레이아웃 공유).
 procedure TGostopBoard.DrawBonusDraw;
 begin
   FBonusRects.Clear;
@@ -2255,8 +1761,7 @@ begin
 
   if FGwang.Sold then
   begin
-    FGwangShow := True;
-    FGwangTimer.Enabled := True;   // 발표 후 자동으로 손패 합류 연출 → StartPlay
+    FGwangSale.Start;   // 발표 후 자동으로 손패 합류 연출 → StartPlay(OnFinished)
     ShowGwangSaleDialog;           // 흔들림은 다이얼로그가 자체 타이머로 구동
   end
   else
@@ -2275,16 +1780,6 @@ begin
     end);
 end;
 
-procedure TGostopBoard.GwangTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  FinishGwangSale;
-end;
-
 // 광팔기 다이얼로그·판매 발표의 패 좌우 흔들림(주기적 Repaint로 위상 진행)
 procedure TGostopBoard.NegAnimTick(Sender: TObject);
 begin
@@ -2293,7 +1788,7 @@ begin
     Exit;
   end;
 
-  if not ((FNegotiating and FNegIsSell) or FGwangShow) then
+  if not ((FNegotiating and FNegIsSell) or FGwangSale.Active) then
   begin
     FNegAnimTimer.Enabled := False;
     Exit;
@@ -2301,23 +1796,6 @@ begin
 
   FNegAnimPhase := FNegAnimPhase + 0.35;
   Repaint;
-end;
-
-procedure TGostopBoard.FinishGwangSale;
-begin
-  FGwangTimer.Enabled := False;
-  if not FGwangShow then
-  begin
-    Exit;
-  end;
-
-  FGwangShow := False;
-  if Assigned(FGwangDlg) then
-  begin
-    FGwangDlg.Visible := False;   // 다이얼로그 숨김(흔들림 타이머는 스스로 멈춘다)
-  end;
-
-  FoldSitOutThenPlay;   // 판 광 패 발표가 끝났으니 그 자리 손패를 뒷패로 합치는 연출
 end;
 
 // 4인에서 빠지는 자리(광을 팔았거나 죽은 자리)의 손패가 뒷패로 합쳐지는 연출을 시작한다.
@@ -2364,7 +1842,7 @@ begin
     LAngles[I] := LBaseAngle + (Random - 0.5) * 50;
   end;
 
-  FFoldAnim := TSitOutFoldAnimation.Create(Self, LFrom, LAngles);
+  FFoldAnim := TSitOutFoldAnimation.Create(LFrom, LAngles);
   FFoldAnim.OnDone :=
     procedure
     begin
@@ -2433,7 +1911,7 @@ begin
   FGwangDlg.Present(SeatLabel(FGwang.SellerSeat), LAvBmp, LAssets, LCS.Width, LCS.Height, FImages,
     procedure
     begin
-      FinishGwangSale;
+      FGwangSale.Finish;
     end);
 end;
 
@@ -2548,7 +2026,7 @@ begin
   Result := Assigned(FGame) and Assigned(FEngine)
     and (FGame.Phase in [gpPlaying, gpAwaitingGoStop, gpAwaitingBonusDraw])
     and (not FGiriRite.Active) and (not FSeonPick.Active) and (not FDealing) and (not FShuffling)
-    and (not FNegotiating) and (not FGwangShow) and (not FAvatarPicking)
+    and (not FNegotiating) and (not FGwangSale.Active) and (not FAvatarPicking)
     and (not FShodang.Pending) and (not FChoice.FloorActive) and (not FChoice.FlipActive);
 end;
 
@@ -2838,7 +2316,7 @@ begin
   // 정산창 머니 카운트 애니메이션 준비: 1초 대기 후 시작(승자 차오름/패자 깎임이 동시에 시작·종료).
   // 방치 시 자동진행 카운트다운·버튼 활성화는 애니 완료(OnDone)가 켠다.
   FGameOverReady := False;
-  FMoneyAnim := TMoneyCountAnimation.Create(Self, 1.0);
+  FMoneyAnim := TMoneyCountAnimation.Create(1.0);
   FMoneyAnim.OnDone :=
     procedure
     begin
@@ -3086,7 +2564,7 @@ end;
 procedure TGostopBoard.DrawLabel(const R: TRectF; const AText: string; const AColor: TAlphaColor;
   const ASize: Single; const ABold: Boolean);
 begin
-  Canvas.DrawLabel(R, AText, AColor, ASize, ABold);   // Gostop.Canvas.Helper 로 공용화(위임)
+  Canvas.DrawLabel(R, AText, AColor, ASize, ABold);   // Gostop.Draw.Canvas 로 공용화(위임)
 end;
 
 procedure TGostopBoard.DrawFront(const R: TRectF; const AAssetId: string);
@@ -3099,7 +2577,7 @@ begin
   TCardFaceRender.Back(Canvas, R, FImages, FBackColor);
 end;
 
-// 획득 패 부채 렌더 본문은 Gostop.Board.CapturedFan(TCapturedFanRender)로 분리됨. 아래는 얇은 위임
+// 획득 패 부채 렌더 본문은 Gostop.Board.Render.CapturedFan(TCapturedFanRender)로 분리됨. 아래는 얇은 위임
 // 래퍼 — 보드가 소유한 CardSize·Width/Height·Canvas·FImages 를 값으로 넘기고, 계산/렌더는 유닛이 한다.
 // (내부 전용 CapturedSequence·CapturedBadgeSize·CapturedBadgeValue·DrawCapturedCount 는 유닛으로 흡수됨)
 
@@ -3110,26 +2588,11 @@ begin
   Result := TCapturedFanRender.Spec(APos, AIsHuman, CardSize, Width, Height);
 end;
 
-// 가로 부채의 배치만 계산(그리기 없음). 국진 이동 연출이 이동 전/후 좌표를 알아야 해 계산과 그리기를 분리.
-function TGostopBoard.CapturedFanLayout(const APile: TList<THwatuCard>; const AX, ARight, AScale: Single;
-  const AAnchorRight, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
-begin
-  Result := TCapturedFanRender.Layout(APile, AX, ARight, AScale, AAnchorRight, AGukjinAsPi, CardSize, ASeq);
-end;
-
 procedure TGostopBoard.DrawCapturedFan(const APile: TList<THwatuCard>; const AX, ARight, AY, AScale: Single;
   const AAnchorRight: Boolean; const AGukjinAsPi: Boolean; const ASkipPileIndex: Integer);
 begin
   TCapturedFanRender.Draw(Canvas, FImages, CardSize, APile, AX, ARight, AY, AScale, AAnchorRight, AGukjinAsPi,
     ASkipPileIndex);
-end;
-
-// 세로 부채의 배치만 계산(그리기 없음). Result[K] = ASeq[K] 카드의 중심 Y.
-function TGostopBoard.CapturedFanLayoutV(const APile: TList<THwatuCard>; const ATopY, ABottomY, AScale: Single;
-  const AAnchorBottom, AReverse, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
-begin
-  Result := TCapturedFanRender.LayoutV(APile, ATopY, ABottomY, AScale, AAnchorBottom, AReverse, AGukjinAsPi,
-    CardSize, ASeq);
 end;
 
 procedure TGostopBoard.DrawCapturedFanV(const APile: TList<THwatuCard>; const ACX, ATopY, ABottomY, AScale, AAngle: Single;
@@ -3155,8 +2618,8 @@ begin
 
   if LSpec.Vertical then
   begin
-    var LYs := CapturedFanLayoutV(LPile, LSpec.B, LSpec.C, LSpec.Scale, LSpec.AnchorEnd, LSpec.Reverse,
-      AGukjinAsPi, LSeq);
+    var LYs := TCapturedFanRender.LayoutV(LPile, LSpec.B, LSpec.C, LSpec.Scale, LSpec.AnchorEnd, LSpec.Reverse,
+      AGukjinAsPi, CardSize, LSeq);
     for var K := 0 to High(LSeq) do
     begin
       if LSeq[K] = APileIndex then
@@ -3169,7 +2632,8 @@ begin
     Exit;
   end;
 
-  var LXs := CapturedFanLayout(LPile, LSpec.A, LSpec.B, LSpec.Scale, LSpec.AnchorEnd, AGukjinAsPi, LSeq);
+  var LXs := TCapturedFanRender.Layout(LPile, LSpec.A, LSpec.B, LSpec.Scale, LSpec.AnchorEnd, AGukjinAsPi,
+    CardSize, LSeq);
   for var K := 0 to High(LSeq) do
   begin
     if LSeq[K] = APileIndex then
@@ -3216,7 +2680,7 @@ begin
         end;
 
         var LSeat := PhysicalPos(I);
-        FGukjinAnim := TGukjinMoveAnimation.Create(Self, LSeat, K, LFrom, LTo, LPile[K].AssetId);
+        FGukjinAnim := TGukjinMoveAnimation.Create(LSeat, K, LFrom, LTo, LPile[K].AssetId);
         FGukjinAnim.OnDone :=
           procedure
           begin
@@ -3418,21 +2882,11 @@ begin
 end;
 
 // 자리별 아바타 4종을 절차 생성(원형 배경 + 얼굴 + 자리별 개성: 머리/안경/미소/수염)
-// 아바타 에셋 풀 소유·지연 로드·절차 폴백 생성은 Gostop.Board.AvatarRoster(FRoster)로 이관됨.
+// 아바타 에셋 풀 소유·지연 로드·절차 폴백 생성은 Gostop.Board.Avatar.Roster(FRoster)로 이관됨.
 // 아래는 얇은 위임 래퍼 — 기존 호출부(AssignAvatars·SetHumanAvatar·다이얼로그 모델 등)를 유지한다.
-procedure TGostopBoard.GenerateAvatars;
-begin
-  FRoster.GenerateFallbacks;
-end;
-
 procedure TGostopBoard.LoadAvatarPool;
 begin
   FRoster.EnsurePool;
-end;
-
-procedure TGostopBoard.LoadSkillAvatarPool;
-begin
-  FRoster.EnsureSkillPool;
 end;
 
 // 매치 시작 시 자리별 아바타 배정 — 사람은 선택값(없으면 랜덤), AI는 랜덤. 한 게임 내 중복 금지
@@ -3588,7 +3042,7 @@ end;
 
 // 하단 바: 게임레벨(표시 전용)·일시정지·자동·소리·게임속도를 항상 고정 표시 + 크레딧
 // (하단 진행 메시지 박스는 제거 — 진행 메시지는 일단 숨김)
-// 렌더 본문은 Gostop.Board.ControlBar(TControlBarRender)로 분리됨. 여기서는 표시값을 모델로 뽑아
+// 렌더 본문은 Gostop.Board.Render.ControlBar(TControlBarRender)로 분리됨. 여기서는 표시값을 모델로 뽑아
 // 넘기고(게임레벨 라벨은 보드 상수로 계산), 돌려받은 히트 rect 를 필드에 보관(MouseDown 이 소비).
 procedure TGostopBoard.DrawControlBar;
 begin
@@ -3725,7 +3179,7 @@ begin
   end;
 
   LoadAvatarPool;
-  LoadSkillAvatarPool;
+  FRoster.EnsureSkillPool;   // 난이도 아이콘 풀(설정 다이얼로그 표시용)
 
   var LModel: TSettingsModel;
   LModel.ModeLabels := [GAME_MODE_LABELS[2], GAME_MODE_LABELS[3], GAME_MODE_LABELS[4]];
@@ -3800,17 +3254,12 @@ begin
 end;
 
 // 캐릭터 능력치 조회(0=수읽기, 1=침착, 2=배짱, 3=욕심, 4=운). 범위 밖 아바타는 평균 20
-function TGostopBoard.AvatarStat(const AIndex: Integer; const AStat: Integer): Integer;
-begin
-  Result := TGostopCharacters.StatOf(AIndex, AStat);
-end;
-
 // 판별 운 굴림: 캐릭터 운 스탯 ×2 ± 15 (5~99). 새 판마다 호출
 procedure TGostopBoard.RollSeatLuck;
 begin
   for var LP := spTop to spRight do
   begin
-    var LStat := AvatarStat(FSeatAvatar[LP], 4);
+    var LStat := TGostopCharacters.StatOf(FSeatAvatar[LP], 4);   // 4 = 운 스탯
     FSeatLuckRoll[LP] := EnsureRange(LStat * 2 + Random(31) - 15, 5, 99);
   end;
 end;
@@ -3866,7 +3315,7 @@ begin
     var LUsed := Result = FHumanAvatarIdx;
     for var R := 0 to FSetupCount - 1 do
     begin
-      if FSetupAvatar[R] = Result then
+      if FSlot.Target[R] = Result then
       begin
         LUsed := True;
       end;
@@ -3986,7 +3435,7 @@ begin
   end;
 
   FReplacing := True;
-  var LAnim := TSeatEntranceAnimation.Create(Self, LocalRect, LEntrants);
+  var LAnim := TSeatEntranceAnimation.Create(LocalRect, LEntrants);
   LAnim.OnDone :=
     procedure
     begin
@@ -4017,15 +3466,10 @@ begin
   FSetupCount := EnsureRange(ACount, 2, 4);
   LoadAvatarPool;
   FSetupHumanRow := FSetupCount - 1;   // 마지막 시트가 나(관전 모드로 전원 AI 가능)
-  for var R := 0 to 3 do
-  begin
-    FSetupAvatar[R] := -1;
-  end;
-
   FSlot.Clear;
   FMatchSetupOpen := True;
   ShowMatchSetupDialog;
-  FSlot.Spin;
+  FSlot.Spin(FSetupCount, FSetupHumanRow);
 end;
 
 // 대전 설정 다이얼로그를 띄운다(최초 1회 생성). 표시 행·관전 상태는 라이브 접근자로, 버튼은 콜백으로.
@@ -4054,7 +3498,7 @@ begin
   LModel.OnSpin :=
     procedure
     begin
-      FSlot.Spin;
+      FSlot.Spin(FSetupCount, FSetupHumanRow);
       Repaint;
     end;
   LModel.OnWatch :=
@@ -4113,13 +3557,12 @@ begin
   begin
     var LOld := FSetupHumanRow;
     FSetupHumanRow := -1;
-    FSlot.Spin(LOld);
+    FSlot.Spin(FSetupCount, FSetupHumanRow, LOld);
   end
   else
   begin
     FSetupHumanRow := FSetupCount - 1;
-    FSetupAvatar[FSetupHumanRow] := -1;
-    FSlot.StopRow(FSetupHumanRow);
+    FSlot.ClearRow(FSetupHumanRow);   // 내 자리가 된 행의 릴·타깃 비움
   end;
 
   Repaint;
@@ -4128,17 +3571,13 @@ end;
 // 슬롯머신 릴 본문(스핀 시작·틱·감속·착지)은 TSlotSpin(중첩 클래스)으로 이관.
 
 // 시트 행 → 물리 위치 매핑 계산(내 시트=아래, 나머지는 위→좌→우 순. 관전은 기본 배치)
-procedure TGostopBoard.ComputeRowPos;
-begin
-  FRowPos := TSeatMapping.RowPositions(FSetupCount, FSetupHumanRow);
-end;
-
 // 설정 확정 → 자리별 아바타·난이도 반영 후 매치 시작
 procedure TGostopBoard.StartMatchFromSetup;
 begin
   FSlot.SettleAll;   // 릴 정지 확정(남은 릴은 즉시 타깃에 착지)
   FSpectator := FSetupHumanRow < 0;
-  ComputeRowPos;
+  // 시트 행 → 물리 위치 매핑(내 시트=아래, 나머지 위→좌→우. 관전은 기본 배치)
+  FRowPos := TSeatMapping.RowPositions(FSetupCount, FSetupHumanRow);
 
   // 사람 아바타 확정(미선택이면 랜덤)
   if (FHumanAvatarIdx < 0) and Assigned(FRoster.Pool) and (FRoster.Pool.Count > 0) then
@@ -4156,7 +3595,7 @@ begin
     end
     else
     begin
-      FSeatAvatar[LPos] := FSetupAvatar[R];
+      FSeatAvatar[LPos] := FSlot.Target[R];
       // AI 난이도는 '새게임' 단계에서 정한 게임 레벨(FConfig.AiSkill)을 모든 AI 좌석이 동일하게 사용
       FSeatSkill[LPos] := FConfig.AiSkill;
     end;
@@ -4247,7 +3686,7 @@ end;
 
 procedure TGostopBoard.DrawPlayerPanel(const APos: TSeatPos);
 begin
-  GenerateAvatars;
+  FRoster.GenerateFallbacks;   // 절차 생성 폴백 얼굴(지연 1회)
 
   // 참가자 식별(선 뽑기·딜 단계 등 게임 생성 전엔 -1)
   var LIdx := -1;
@@ -4666,7 +4105,7 @@ begin
   Result := PointF((LC.Left + LC.Right) / 2, (LC.Top + LC.Bottom) / 2);
 end;
 
-// IsCapturedAsset/FloorMonthCenter 는 TTurnAnimation(Gostop.Board.TurnAnim)으로 이동 — 턴 애니 전용.
+// IsCapturedAsset/FloorMonthCenter 는 TTurnAnimation(Gostop.Board.Animation.Turn)으로 이동 — 턴 애니 전용.
 
 procedure TGostopBoard.DrawCenter(const ARegion: TRectF);
 begin
@@ -4943,39 +4382,15 @@ begin
     end);
 end;
 
-// 다이얼로그 등장 팝인 진행 타이머(등장 시작~정착까지 매 프레임 재생)
-procedure TGostopBoard.DialogPopTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  FDialogPopT := FDialogPopT + FDialogPopTimer.Interval / 170;   // 총 170ms
-  if FDialogPopT >= 1 then
-  begin
-    FDialogPopT := 1;
-    FDialogPopTimer.Enabled := False;
-  end;
-
-  Repaint;
-end;
-
 
 // 표준 다이얼로그 패널 시작. (제목+크기)가 직전 프레임과 다르면 새로 등장한 것으로 보고
-// 렌더 본문(옻칠 목함 프레임 + 팝인)은 Gostop.Board.DialogFrame 으로 분리. 여기서는 팝인 상태 추적
+// 렌더 본문(옻칠 목함 프레임 + 팝인)은 Gostop.Board.Dialog.Frame 으로 분리. 여기서는 팝인 상태 추적
 // (어느 다이얼로그가 열렸는지 키로 감지·진행도)만 남기고 프레임 렌더는 위임한다.
 function TGostopBoard.DrawStdDialog(const ATitle: string; const AWidth, AHeight: Single): TRectF;
 begin
   var LKey := Format('%s|%.0f|%.0f', [ATitle, AWidth, AHeight]);
-  if LKey <> FDialogPopKey then
-  begin
-    FDialogPopKey := LKey;
-    FDialogPopT := 0;
-    FDialogPopTimer.Enabled := True;
-  end;
-
-  Result := TDialogFrame.Draw(Canvas, LocalRect, ATitle, AWidth, AHeight, FDialogPopT, FDialogPreMatrix);
+  Result := TDialogFrame.Draw(Canvas, LocalRect, ATitle, AWidth, AHeight,
+    FDialogPop.BeginFrame(LKey), FDialogPreMatrix);
 end;
 
 // DrawStdDialog가 남긴 팝인 매트릭스를 복원한다 — 그 다이얼로그의 내용(버튼·라벨·카드 등)을
@@ -4986,10 +4401,10 @@ begin
 end;
 
 // AARRGGBB 색상의 RGB 채널을 ADelta만큼 밝게(양수)/어둡게(음수) 조정(호버·눌림 효과 공용).
-// Gostop.Canvas.Helper 로 공용화(위임) — 외부 렌더 유닛과 같은 구현을 공유한다.
+// Gostop.Draw.Canvas 로 공용화(위임) — 외부 렌더 유닛과 같은 구현을 공유한다.
 function TGostopBoard.AdjustColor(const AColor: TAlphaColor; const ADelta: Integer): TAlphaColor;
 begin
-  Result := Gostop.Canvas.Helper.AdjustColor(AColor, ADelta);
+  Result := Gostop.Draw.Canvas.AdjustColor(AColor, ADelta);
 end;
 
 // 마우스 위치가 올라 있는 호버 가능 rect. 직전 페인트에서 수집된 IsHot 질의 rect 에 더해,
@@ -5035,7 +4450,7 @@ begin
 end;
 
 // 표준 다이얼로그 버튼: 종류별 색상 통일 + 호버(밝게)·눌림(어둡게+눌림 느낌)·비활성(회색조) 효과. rect 반환(클릭 판정용)
-// 렌더 본문은 Gostop.Board.Widgets(TWidgetRender.StdButton)로 분리됨. 여기서는 호버/눌림만 계산해 위임.
+// 렌더 본문은 Gostop.Board.Render.Widgets(TWidgetRender.StdButton)로 분리됨. 여기서는 호버/눌림만 계산해 위임.
 function TGostopBoard.DrawStdButton(const ARect: TRectF; const ACaption: string; const AKind: TDlgBtnKind;
   const AEnabled: Boolean; const AFontSize: Single): TRectF;
 begin
@@ -5303,7 +4718,7 @@ begin
   end;
 
   // 광 판매 발표는 자식 컨트롤(FGwangDlg)이 그린다 — 여기선 뒤 게임 렌더를 멈춘다(딤은 다이얼로그가 깐다).
-  if FGwangShow then
+  if FGwangSale.Active then
   begin
     Exit;
   end;
@@ -5438,14 +4853,9 @@ begin
 
   if FPaused then
   begin
-    DrawPauseOverlay;
+    TOverlayRender.PauseOverlay(Canvas, LocalRect);
     DrawControlBar;   // 딤 오버레이 위에 다시 그려 재개 버튼이 가려지지 않게 함
   end;
-end;
-
-procedure TGostopBoard.DrawPauseOverlay;
-begin
-  TOverlayRender.PauseOverlay(Canvas, LocalRect);
 end;
 
 // 스페이스바 등 외부 단축키에서 호출 — 일시정지 상태를 켜고 끈다
@@ -5613,7 +5023,7 @@ begin
   FEffect.Enqueue(AText);
 end;
 
-// 렌더 본문은 Gostop.Board.OverlayRender 로 분리됨. 텍스트·중앙영역·흔들림오프셋만 뽑아 위임.
+// 렌더 본문은 Gostop.Board.Render.Overlay 로 분리됨. 텍스트·중앙영역·흔들림오프셋만 뽑아 위임.
 procedure TGostopBoard.DrawEffectBanner;
 begin
   if FEffect.Text = '' then
@@ -5657,7 +5067,7 @@ begin
       end;
     end;
 
-    FNagariAnim := TNagariAnimation.Create(Self, LList.ToArray);
+    FNagariAnim := TNagariAnimation.Create(LList.ToArray);
   finally
     LList.Free;
   end;
@@ -5700,6 +5110,33 @@ begin
   Repaint;
 end;
 
+// 기리 컷 인덱스(-1=퉁) → 카드들이 모여들 지점. 히트 rect(FGiriRects/FBtnTung)는 보드 소유라 보드가 답한다
+function TGostopBoard.GiriCutPoint(const ACutIndex: Integer): TPointF;
+begin
+  if (ACutIndex >= 0) and (ACutIndex < FGiriRects.Count) then
+  begin
+    var LR := FGiriRects[ACutIndex];
+    Result := PointF((LR.Left + LR.Right) / 2, (LR.Top + LR.Bottom) / 2);
+  end
+  else
+  begin
+    Result := PointF((FBtnTung.Left + FBtnTung.Right) / 2, (FBtnTung.Top + FBtnTung.Bottom) / 2);
+  end;
+end;
+
+procedure TGostopBoard.NotifyStateChanged;
+begin
+  if Assigned(FOnStateChanged) then
+  begin
+    FOnStateChanged(Self);
+  end;
+end;
+
+procedure TGostopBoard.SetStatus(const AText: string);
+begin
+  FStatus := AText;
+end;
+
 // 흔들기 연출의 현재 좌우 오프셋(px). 진행 중 흔들기 애니가 있으면 그 값을, 없으면 0을 준다.
 function TGostopBoard.ShakeOffsetX: Single;
 begin
@@ -5723,7 +5160,7 @@ begin
   end
   else
   begin
-    FShakeAnim := TShakeAnimation.Create(Self, AAmplitude);
+    FShakeAnim := TShakeAnimation.Create(AAmplitude);
     FShakeAnim.OnDone :=
       procedure
       begin
@@ -5787,7 +5224,7 @@ end;
 
 // 좌석 아바타 옆, 카드 영역과 겹치지 않는 "빈" 쪽에 대사 말풍선 + 꼬리를 그린다. 좌석마다 아바타
 // 액터가 자기 말풍선을 소유하므로 전 좌석을 순회해 표시 중인 것만 그린다(여러 좌석 동시 가능).
-// 렌더 본문은 Gostop.Board.OverlayRender 로 분리됨. 텍스트·아바타rect·방향만 뽑아 위임.
+// 렌더 본문은 Gostop.Board.Render.Overlay 로 분리됨. 텍스트·아바타rect·방향만 뽑아 위임.
 procedure TGostopBoard.DrawSpeechBubble;
 begin
   for var LP := Low(TSeatPos) to High(TSeatPos) do
@@ -5825,10 +5262,11 @@ begin
     LPlayedFrom := PointF((FClickRect.Left + FClickRect.Right) / 2, (FClickRect.Top + FClickRect.Bottom) / 2);
   end;
 
-  var LAnim := TTurnAnimation.Start(Self, Self, ABefore, FGame, LPlayedFrom, FTurnEvents.ToArray);
+  var LAnim := TTurnAnimation.Start(ABefore, FGame, LPlayedFrom, FTurnEvents.ToArray);
   if LAnim = nil then
   begin
-    // 애니메이션할 게 없음(고/스톱 등) — 소리·배너는 Start 가 처리했으니 즉시 다음으로
+    // 애니메이션할 게 없음(고/스톱 등) — 소리는 Start 가 처리, 배너 수집은 호출측 책임(계약)
+    CollectTurnEffects;
     if Assigned(LOnDone) then
     begin
       LOnDone();

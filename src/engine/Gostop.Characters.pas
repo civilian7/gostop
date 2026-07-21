@@ -73,7 +73,7 @@ uses
   System.IOUtils,
   System.JSON,
   System.Generics.Collections,
-  Gostop.Assets;
+  Gostop.Media.Assets;
 {$ENDREGION}
 
 type

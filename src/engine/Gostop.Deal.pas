@@ -9,7 +9,8 @@ uses
   System.Generics.Collections,
   System.Generics.Defaults,
   Gostop.Cards,
-  Gostop.Deck;
+  Gostop.Deck,
+  Gostop.Play;
 {$ENDREGION}
 
 type
@@ -106,6 +107,24 @@ type
     class procedure LuckReassign(const ATable: TTableState; const ALuck: array of Integer); static;
     /// <summary>바닥에 보너스패 또는 총통이 있어 재분배가 필요한지 판정합니다.</summary>
     class function NeedsRedeal(const AState: TTableState): Boolean; static;
+  end;
+
+  /// <summary>
+  ///   딜 결과(<see cref="TTableState"/>)로부터 게임 상태(<see cref="TGameState"/>)를 구성하는 빌더.
+  ///   턴 엔진(Gostop.Play)이 딜을 알 필요가 없도록 소비 방향(딜 → 게임 상태)만 여기서 잇는다.
+  ///   (구 Gostop.Setup 유닛 — 함수 2개뿐이라 딜 산출물의 소비 지점인 이 유닛으로 병합.)
+  /// </summary>
+  TGameSetup = record
+  public
+    /// <summary>딜 결과로 기존 게임 상태의 손패·바닥·뒷패를 채웁니다(카드 값 복사).</summary>
+    /// <param name="AGame">채울 게임 상태(플레이어 수가 딜과 일치해야 함).</param>
+    /// <param name="ATable">분배 결과.</param>
+    /// <exception cref="EHwatuError">플레이어 수가 다르면 발생.</exception>
+    class procedure Load(const AGame: TGameState; const ATable: TTableState); static;
+    /// <summary>딜 결과로 새 게임 상태를 만들어 반환합니다(호출자가 소유·해제).</summary>
+    /// <param name="ATable">분배 결과.</param>
+    /// <param name="ANames">플레이어 이름(딜 좌석 순서에 대응).</param>
+    class function FromDeal(const ATable: TTableState; const ANames: array of string): TGameState; static;
   end;
 
 implementation
@@ -504,6 +523,45 @@ begin
     LTaken[LWinner] := True;
     ATable.Hand(LWinner).Clear;
     ATable.Hand(LWinner).AddRange(LHands[LOrder[D]]);
+  end;
+end;
+{$ENDREGION}
+
+{$REGION 'TGameSetup'}
+class procedure TGameSetup.Load(const AGame: TGameState; const ATable: TTableState);
+begin
+  if ATable.PlayerCount <> AGame.PlayerCount then
+  begin
+    raise EHwatuError.CreateFmt('딜 플레이어 수(%d)가 게임 상태(%d)와 다릅니다.', [ATable.PlayerCount, AGame.PlayerCount]);
+  end;
+
+  for var I := 0 to AGame.PlayerCount - 1 do
+  begin
+    AGame.Player(I).Hand.Clear;
+    AGame.Player(I).Hand.AddRange(ATable.Hand(I));
+    AGame.Player(I).Captured.Clear;
+  end;
+
+  AGame.Floor.Clear;
+  AGame.Floor.AddRange(ATable.Floor);
+  AGame.Stock.Clear;
+  AGame.Stock.AddRange(ATable.Stock);
+  AGame.Current := 0;
+  AGame.Phase := gpPlaying;
+  AGame.Winner := -1;
+  AGame.Events.Clear;
+  AGame.BbeokCreator.Clear;
+  AGame.PlayCount := 0;
+end;
+
+class function TGameSetup.FromDeal(const ATable: TTableState; const ANames: array of string): TGameState;
+begin
+  Result := TGameState.Create(ANames);
+  try
+    Load(Result, ATable);
+  except
+    Result.Free;
+    raise;
   end;
 end;
 {$ENDREGION}

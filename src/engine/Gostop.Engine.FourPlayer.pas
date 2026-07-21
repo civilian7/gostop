@@ -1,4 +1,4 @@
-﻿unit Gostop.FourPlayer;
+﻿unit Gostop.Engine.FourPlayer;
 
 interface
 
@@ -6,10 +6,10 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Cards,
-  Gostop.Score,
-  Gostop.Deal,
-  Gostop.Play;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Score,
+  Gostop.Engine.Deal,
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type

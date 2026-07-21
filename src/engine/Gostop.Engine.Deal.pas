@@ -1,4 +1,4 @@
-﻿unit Gostop.Deal;
+﻿unit Gostop.Engine.Deal;
 
 interface
 
@@ -8,9 +8,9 @@ uses
   System.Math,
   System.Generics.Collections,
   System.Generics.Defaults,
-  Gostop.Cards,
-  Gostop.Deck,
-  Gostop.Play;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Deck,
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type
@@ -111,7 +111,7 @@ type
 
   /// <summary>
   ///   딜 결과(<see cref="TTableState"/>)로부터 게임 상태(<see cref="TGameState"/>)를 구성하는 빌더.
-  ///   턴 엔진(Gostop.Play)이 딜을 알 필요가 없도록 소비 방향(딜 → 게임 상태)만 여기서 잇는다.
+  ///   턴 엔진(Gostop.Engine.Play)이 딜을 알 필요가 없도록 소비 방향(딜 → 게임 상태)만 여기서 잇는다.
   ///   (구 Gostop.Setup 유닛 — 함수 2개뿐이라 딜 산출물의 소비 지점인 이 유닛으로 병합.)
   /// </summary>
   TGameSetup = record

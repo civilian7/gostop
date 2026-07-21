@@ -16,7 +16,7 @@ uses
   System.UITypes,
   System.Generics.Collections,
   FMX.Graphics,
-  Gostop.Cards,
+  Gostop.Engine.Cards,
   Gostop.Media.CardImages,
   Gostop.Board.Layout;
 {$ENDREGION}

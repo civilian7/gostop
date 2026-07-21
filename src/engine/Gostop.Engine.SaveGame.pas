@@ -1,4 +1,4 @@
-﻿unit Gostop.SaveGame;
+﻿unit Gostop.Engine.SaveGame;
 
 interface
 
@@ -6,8 +6,8 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Cards,
-  Gostop.Play;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type

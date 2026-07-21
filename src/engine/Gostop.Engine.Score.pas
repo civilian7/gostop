@@ -1,4 +1,4 @@
-﻿unit Gostop.Score;
+﻿unit Gostop.Engine.Score;
 
 interface
 
@@ -7,7 +7,7 @@ uses
   System.SysUtils,
   System.Math,
   System.Generics.Collections,
-  Gostop.Cards;
+  Gostop.Engine.Cards;
 {$ENDREGION}
 
 type

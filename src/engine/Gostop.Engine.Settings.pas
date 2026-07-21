@@ -1,4 +1,4 @@
-﻿unit Gostop.Settings;
+﻿unit Gostop.Engine.Settings;
 
 interface
 
@@ -7,10 +7,10 @@ uses
   System.SysUtils,
   System.Math,
   System.IniFiles,
-  Gostop.Cards,
-  Gostop.Deck,
-  Gostop.Score,
-  Gostop.Play;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Deck,
+  Gostop.Engine.Score,
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type

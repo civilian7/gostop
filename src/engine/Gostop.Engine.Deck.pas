@@ -1,4 +1,4 @@
-﻿unit Gostop.Deck;
+﻿unit Gostop.Engine.Deck;
 
 interface
 
@@ -6,7 +6,7 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Cards;
+  Gostop.Engine.Cards;
 {$ENDREGION}
 
 type

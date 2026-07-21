@@ -64,7 +64,7 @@ uses
   System.Generics.Defaults,
   FMX.Types,
   Gostop.Media.Assets,
-  Gostop.Characters;
+  Gostop.Engine.Characters;
 {$ENDREGION}
 
 destructor TAvatarRoster.Destroy;

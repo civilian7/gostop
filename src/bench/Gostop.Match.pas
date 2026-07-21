@@ -10,10 +10,10 @@ interface
 {$REGION 'uses'}
 uses
   System.SysUtils,
-  Gostop.Cards,
-  Gostop.Score,
-  Gostop.Deck,
-  Gostop.Play,
+  Gostop.Engine.Cards,
+  Gostop.Engine.Score,
+  Gostop.Engine.Deck,
+  Gostop.Engine.Play,
   Gostop.FourGame;
 {$ENDREGION}
 
@@ -66,7 +66,7 @@ implementation
 
 {$REGION 'uses'}
 uses
-  Gostop.Deal;
+  Gostop.Engine.Deal;
 {$ENDREGION}
 
 {$REGION 'TFourMatchConfig'}

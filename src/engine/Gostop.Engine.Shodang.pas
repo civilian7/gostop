@@ -1,12 +1,12 @@
-﻿unit Gostop.Shodang;
+﻿unit Gostop.Engine.Shodang;
 
 interface
 
 {$REGION 'uses'}
 uses
   System.Generics.Collections,
-  Gostop.Cards,
-  Gostop.Play;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type

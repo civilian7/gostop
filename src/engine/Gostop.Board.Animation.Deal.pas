@@ -8,7 +8,7 @@ interface
 {$REGION 'uses'}
 uses
   System.Types,
-  Gostop.Cards,
+  Gostop.Engine.Cards,
   Gostop.Board.Layout,
   Gostop.Board.Animation;
 {$ENDREGION}

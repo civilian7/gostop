@@ -9,7 +9,7 @@ interface
 
 {$REGION 'uses'}
 uses
-  Gostop.Settings;
+  Gostop.Engine.Settings;
 {$ENDREGION}
 
 type

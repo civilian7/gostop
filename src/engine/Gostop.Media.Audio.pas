@@ -8,7 +8,7 @@ uses
   System.Generics.Collections,
   Winapi.Windows,
   Winapi.MMSystem,
-  Gostop.Play;
+  Gostop.Engine.Play;
 {$ENDREGION}
 
 type

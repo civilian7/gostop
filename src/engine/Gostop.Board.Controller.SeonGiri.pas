@@ -15,8 +15,8 @@ uses
   System.SysUtils,
   System.Types,
   FMX.Types,
-  Gostop.Cards,
-  Gostop.Deck,
+  Gostop.Engine.Cards,
+  Gostop.Engine.Deck,
   Gostop.Board.Layout,
   Gostop.Board.Host;
 {$ENDREGION}

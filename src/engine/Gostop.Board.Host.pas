@@ -13,7 +13,7 @@ interface
 uses
   System.Types,
   System.Generics.Collections,
-  Gostop.Cards,
+  Gostop.Engine.Cards,
   Gostop.Board.Layout,
   Gostop.Board.Animation;
 {$ENDREGION}

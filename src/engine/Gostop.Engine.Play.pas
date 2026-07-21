@@ -1,4 +1,4 @@
-﻿unit Gostop.Play;
+﻿unit Gostop.Engine.Play;
 
 interface
 
@@ -6,8 +6,8 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Cards,
-  Gostop.Score;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Score;
 {$ENDREGION}
 
 type

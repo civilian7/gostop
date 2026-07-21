@@ -15,8 +15,8 @@ uses
   System.SysUtils,
   System.Types,
   System.Generics.Collections,
-  Gostop.Cards,
-  Gostop.Play,
+  Gostop.Engine.Cards,
+  Gostop.Engine.Play,
   Gostop.Board.Animation,
   Gostop.Board.Host;
 {$ENDREGION}

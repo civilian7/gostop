@@ -12,7 +12,7 @@ uses
   System.Generics.Collections,
   Winapi.Windows,
   FMX.Graphics,
-  Gostop.Cards;
+  Gostop.Engine.Cards;
 {$ENDREGION}
 
 type

@@ -6,9 +6,9 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Play,
-  Gostop.Score,
-  Gostop.Shodang;
+  Gostop.Engine.Play,
+  Gostop.Engine.Score,
+  Gostop.Engine.Shodang;
 {$ENDREGION}
 
 type

@@ -2,19 +2,19 @@
 
 // [헤드리스 벤치마크 전용, srcench] 앱(Gostop.dpr)에서는 참조하지 않는 유닛 — Gostop.Match(벤치 하네스)만
 // 사용한다. 4인 매치(말번 협상 포함)를 UI 없이 진행하는 게임 단위 래퍼. 앱의 4인 진행은
-// Gostop.FourPlayer + 보드가 직접 담당한다. 죽은 코드가 아니므로 삭제하지 말 것.
+// Gostop.Engine.FourPlayer + 보드가 직접 담당한다. 죽은 코드가 아니므로 삭제하지 말 것.
 
 interface
 
 {$REGION 'uses'}
 uses
   System.SysUtils,
-  Gostop.Cards,
-  Gostop.Score,
-  Gostop.Deck,
-  Gostop.Deal,
-  Gostop.Play,
-  Gostop.FourPlayer;
+  Gostop.Engine.Cards,
+  Gostop.Engine.Score,
+  Gostop.Engine.Deck,
+  Gostop.Engine.Deal,
+  Gostop.Engine.Play,
+  Gostop.Engine.FourPlayer;
 {$ENDREGION}
 
 type

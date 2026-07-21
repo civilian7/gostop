@@ -46,6 +46,33 @@ type
     class function DealDeckPoint(const AWidth, AHeight: Single): TPointF; static;
   end;
 
+  /// <summary>대전 설정의 시트 행(0..3) → 물리 위치 매핑(2/3인 모드용).</summary>
+  TSeatRowMap = array [0 .. 3] of TSeatPos;
+
+  /// <summary>
+  ///   좌석 매핑 순수 함수(게임 인덱스 ↔ 물리 위치 ↔ 논리 좌석). 보드 상태(인원수·선 위치·좌석맵)를
+  ///   전부 파라미터로 받아 계산만 한다 — 렌더·상태 비의존이라 단독 테스트 가능.
+  /// </summary>
+  TSeatMapping = record
+  public
+    /// <summary>인원수별 활성 물리 좌석(표시 순: 위/아래 → 좌 → 우).</summary>
+    class function ActiveSeats(const APlayerCount: Integer): TArray<TSeatPos>; static;
+    /// <summary>물리 위치 → 선(ANextStart) 기준 논리 좌석(0=선). 반시계 진행 기준.</summary>
+    class function LogicalSeatOf(const ANextStart: TSeatPos; const APos: TSeatPos): Integer; static;
+    /// <summary>말번(선 바로 앞 차례)의 물리 위치 — 진행 사이클에서 선의 한 자리 앞.</summary>
+    class function MalbeonPos(const APlayerCount: Integer; const ANextStart: TSeatPos): TSeatPos; static;
+    /// <summary>게임 인덱스 → 물리 위치. 2/3인은 시트 행 매핑(ARowPos), 4인은 좌석맵 + 선 기준 반시계.</summary>
+    class function PhysicalPos(const APlayerCount: Integer; const ARowPos: TSeatRowMap;
+      const ASeatMap: TArray<Integer>; const ANextStart: TSeatPos; const AGameIndex: Integer): TSeatPos; static;
+    /// <summary>
+    ///   대전 설정의 시트 행 배치. 내 시트(AHumanRow)는 아래, 나머지는 위→좌→우 순으로 배정한다.
+    ///   AHumanRow&lt;0(관전)이면 P1→위, P2→좌, P3→아래, P4→우. 인원수 밖 행은 spTop 으로 초기화.
+    /// </summary>
+    class function RowPositions(const ACount, AHumanRow: Integer): TSeatRowMap; static;
+    /// <summary>인원수별 턴 진행 사이클(반시계 진행 순서, 선 뽑기 경합 순서와 동일).</summary>
+    class function TurnCycle(const APlayerCount: Integer): TArray<TSeatPos>; static;
+  end;
+
 implementation
 
 {$REGION 'TBoardLayout'}
@@ -138,6 +165,137 @@ class function TBoardLayout.DealDeckPoint(const AWidth, AHeight: Single): TPoint
 begin
   var LCen := CenterRegion(AWidth, AHeight);
   Result := PointF(LCen.Right - CardSize(AHeight).Width * 0.7, (LCen.Top + LCen.Bottom) / 2);
+end;
+{$ENDREGION}
+
+{$REGION 'TSeatMapping'}
+class function TSeatMapping.ActiveSeats(const APlayerCount: Integer): TArray<TSeatPos>;
+begin
+  Result := [spTop, spBottom];
+  if APlayerCount >= 3 then
+  begin
+    Result := Result + [spLeft];
+  end;
+
+  if APlayerCount >= 4 then
+  begin
+    Result := Result + [spRight];
+  end;
+end;
+
+class function TSeatMapping.LogicalSeatOf(const ANextStart: TSeatPos; const APos: TSeatPos): Integer;
+begin
+  Result := (Ord(APos) - Ord(ANextStart) + 4) mod 4;
+end;
+
+class function TSeatMapping.MalbeonPos(const APlayerCount: Integer; const ANextStart: TSeatPos): TSeatPos;
+begin
+  var LCycle := TurnCycle(APlayerCount);
+  var LSeonIdx := 0;
+  for var I := 0 to High(LCycle) do
+  begin
+    if LCycle[I] = ANextStart then
+    begin
+      LSeonIdx := I;
+      Break;
+    end;
+  end;
+
+  Result := LCycle[(LSeonIdx - 1 + Length(LCycle)) mod Length(LCycle)];
+end;
+
+class function TSeatMapping.PhysicalPos(const APlayerCount: Integer; const ARowPos: TSeatRowMap;
+  const ASeatMap: TArray<Integer>; const ANextStart: TSeatPos; const AGameIndex: Integer): TSeatPos;
+begin
+  // 2/3인: 대전 설정의 시트 행(P1..PN) = 게임 인덱스 → 물리 위치(내 시트=아래)
+  if APlayerCount <= 3 then
+  begin
+    Result := ARowPos[EnsureRange(AGameIndex, 0, 3)];
+    Exit;
+  end;
+
+  // 4인: 게임 인덱스 → 논리 좌석(ASeatMap) → 선(ANextStart) 기준 반시계 물리 위치
+  Result := TSeatPos((Ord(ANextStart) + ASeatMap[AGameIndex]) mod 4);
+end;
+
+class function TSeatMapping.RowPositions(const ACount, AHumanRow: Integer): TSeatRowMap;
+begin
+  for var R := Low(Result) to High(Result) do
+  begin
+    Result[R] := spTop;
+  end;
+
+  if AHumanRow < 0 then
+  begin
+    // 관전: P1→위, P2→좌, P3→아래, P4→우 (2인은 위/아래)
+    case ACount of
+      2:
+        begin
+          Result[0] := spTop;
+          Result[1] := spBottom;
+        end;
+      3:
+        begin
+          Result[0] := spTop;
+          Result[1] := spLeft;
+          Result[2] := spBottom;
+        end;
+    else
+      begin
+        Result[0] := spTop;
+        Result[1] := spLeft;
+        Result[2] := spBottom;
+        Result[3] := spRight;
+      end;
+    end;
+
+    Exit;
+  end;
+
+  var LOthers: TArray<TSeatPos>;
+  case ACount of
+    2:
+      begin
+        LOthers := [spTop];
+      end;
+    3:
+      begin
+        LOthers := [spTop, spLeft];
+      end;
+  else
+    begin
+      LOthers := [spTop, spLeft, spRight];
+    end;
+  end;
+
+  Result[AHumanRow] := spBottom;
+  var LK := 0;
+  for var R := 0 to ACount - 1 do
+  begin
+    if R <> AHumanRow then
+    begin
+      Result[R] := LOthers[LK];
+      Inc(LK);
+    end;
+  end;
+end;
+
+class function TSeatMapping.TurnCycle(const APlayerCount: Integer): TArray<TSeatPos>;
+begin
+  case APlayerCount of
+    2:
+      begin
+        Result := [spTop, spBottom];
+      end;
+    3:
+      begin
+        Result := [spTop, spLeft, spBottom];
+      end;
+  else
+    begin
+      Result := [spTop, spLeft, spBottom, spRight];
+    end;
+  end;
 end;
 {$ENDREGION}
 

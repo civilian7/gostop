@@ -6,7 +6,8 @@ interface
 uses
   System.SysUtils,
   System.Generics.Collections,
-  Gostop.Cards;
+  Gostop.Cards,
+  Gostop.Play;
 {$ENDREGION}
 
 type
@@ -103,6 +104,24 @@ type
     class function TryLoad(out AData: TSaveData): Boolean; static;
   end;
 
+type
+  /// <summary>
+  ///   게임 상태(TGameState) ↔ TSaveData 게임 부분의 순수 매핑. 매치(좌석) 부분은 보드 필드
+  ///   소유라 보드가 채우고, 여기는 게임 필드(Current/Phase/Players/Floor/Stock/Bbeok)만 다룬다.
+  ///   부작용 없이 값만 변환하므로 단독 검증이 쉽다(Gostop.Board.Settlement 과 같은 유형).
+  /// </summary>
+  TSaveMapper = record
+  public
+    /// <summary>
+    ///   저장 데이터의 게임 필드로 새 TGameState 를 생성해 반환합니다(플레이어 이름 포함 전체 복원).
+    ///   Phase 는 유효 범위로 클램프합니다. 반환 객체의 소유권은 호출자에게 있습니다.
+    /// </summary>
+    /// <exception cref="EHwatuError">카드 에셋 ID가 카탈로그에 없으면 발생(부분 생성물은 정리 후 재발생).</exception>
+    class function CreateGame(const AData: TSaveData): TGameState; static;
+    /// <summary>게임 상태를 AData 의 게임 필드에 채웁니다. 매치(좌석)·쇼당 필드는 건드리지 않습니다.</summary>
+    class procedure GameToData(const AGame: TGameState; var AData: TSaveData); static;
+  end;
+
 /// <summary>런타임 카드를 저장용 레코드로 변환합니다.</summary>
 function CardToSave(const ACard: THwatuCard): TSaveCard;
 /// <summary>저장용 레코드를 카탈로그에서 찾아 런타임 카드로 복원합니다.</summary>
@@ -156,6 +175,124 @@ begin
 
   Result.GukjinLocked := ASaved.GukjinLocked;
 end;
+
+{$REGION 'TSaveMapper'}
+class function TSaveMapper.CreateGame(const AData: TSaveData): TGameState;
+begin
+  var LNames: TArray<string>;
+  SetLength(LNames, Length(AData.Players));
+  for var I := 0 to High(AData.Players) do
+  begin
+    LNames[I] := AData.Players[I].NameStr;
+  end;
+
+  Result := TGameState.Create(LNames);
+  try
+    Result.Current := AData.Current;
+    Result.Phase := TGamePhase(EnsureRange(AData.Phase, 0, Ord(gpFinished)));
+    Result.Winner := AData.Winner;
+    Result.PlayCount := AData.PlayCount;
+    Result.ThreeBbeok := AData.ThreeBbeok;
+
+    for var LB in AData.BbeokCreator do
+    begin
+      Result.BbeokCreator.AddOrSetValue(LB.Month, LB.Creator);
+    end;
+
+    for var I := 0 to High(AData.Players) do
+    begin
+      var LP := Result.Player(I);
+      LP.GoCount := AData.Players[I].GoCount;
+      LP.LastGoScore := AData.Players[I].LastGoScore;
+      LP.ShakeCount := AData.Players[I].ShakeCount;
+      LP.CardDebt := AData.Players[I].CardDebt;
+      LP.PendingShakeMonth := AData.Players[I].PendingShakeMonth;
+      LP.BbeokCount := AData.Players[I].BbeokCount;
+      LP.ReverseGo := AData.Players[I].ReverseGo;
+
+      for var LC in AData.Players[I].Hand do
+      begin
+        LP.Hand.Add(CardFromSave(LC));
+      end;
+
+      for var LC in AData.Players[I].Captured do
+      begin
+        LP.Captured.Add(CardFromSave(LC));
+      end;
+    end;
+
+    for var LC in AData.Floor do
+    begin
+      Result.Floor.Add(CardFromSave(LC));
+    end;
+
+    for var LC in AData.Stock do
+    begin
+      Result.Stock.Add(CardFromSave(LC));
+    end;
+  except
+    // 잘못된 카드 ID(EHwatuError) 등 — 반쯤 채워진 게임 객체를 남기지 않는다
+    Result.Free;
+    raise;
+  end;
+end;
+
+class procedure TSaveMapper.GameToData(const AGame: TGameState; var AData: TSaveData);
+begin
+  AData.Current := AGame.Current;
+  AData.Phase := Ord(AGame.Phase);
+  AData.Winner := AGame.Winner;
+  AData.PlayCount := AGame.PlayCount;
+  AData.ThreeBbeok := AGame.ThreeBbeok;
+
+  AData.BbeokCreator := nil;
+  for var LPair in AGame.BbeokCreator do
+  begin
+    var LEntry: TSaveBbeok;
+    LEntry.Month := LPair.Key;
+    LEntry.Creator := LPair.Value;
+    AData.BbeokCreator := AData.BbeokCreator + [LEntry];
+  end;
+
+  SetLength(AData.Players, AGame.PlayerCount);
+  for var I := 0 to AGame.PlayerCount - 1 do
+  begin
+    var LP := AGame.Player(I);
+    AData.Players[I].NameStr := LP.Name;
+    AData.Players[I].GoCount := LP.GoCount;
+    AData.Players[I].LastGoScore := LP.LastGoScore;
+    AData.Players[I].ShakeCount := LP.ShakeCount;
+    AData.Players[I].CardDebt := LP.CardDebt;
+    AData.Players[I].PendingShakeMonth := LP.PendingShakeMonth;
+    AData.Players[I].BbeokCount := LP.BbeokCount;
+    AData.Players[I].ReverseGo := LP.ReverseGo;
+
+    SetLength(AData.Players[I].Hand, LP.Hand.Count);
+    for var J := 0 to LP.Hand.Count - 1 do
+    begin
+      AData.Players[I].Hand[J] := CardToSave(LP.Hand[J]);
+    end;
+
+    SetLength(AData.Players[I].Captured, LP.Captured.Count);
+    for var J := 0 to LP.Captured.Count - 1 do
+    begin
+      AData.Players[I].Captured[J] := CardToSave(LP.Captured[J]);
+    end;
+  end;
+
+  SetLength(AData.Floor, AGame.Floor.Count);
+  for var J := 0 to AGame.Floor.Count - 1 do
+  begin
+    AData.Floor[J] := CardToSave(AGame.Floor[J]);
+  end;
+
+  SetLength(AData.Stock, AGame.Stock.Count);
+  for var J := 0 to AGame.Stock.Count - 1 do
+  begin
+    AData.Stock[J] := CardToSave(AGame.Stock[J]);
+  end;
+end;
+{$ENDREGION}
 
 function CardArrayToJson(const ACards: TArray<TSaveCard>): TJSONArray;
 begin
@@ -423,11 +560,15 @@ begin
       if AData.MatchOnly then
       begin
         // 매치 전용 스냅샷은 진행 중인 게임이 없어 Players가 비어 있다 — 좌석 수만 유효하면 된다
-        Result := AData.PlayerCount >= 2;
+        Result := (AData.PlayerCount >= 2) and (AData.PlayerCount <= 4);
       end
       else
       begin
-        Result := (AData.PlayerCount >= 2) and (Length(AData.Players) >= 2) and (Length(AData.Players) <= AData.PlayerCount);
+        // 값 범위까지 검증한다 — 손상·수동 편집된 파일이 통과하면 보드가 반쯤 복원된 상태
+        // (예: Current 가 참가자 범위 밖)로 남아 이후 입력에서 인덱스 오류·AV 로 이어진다
+        Result := (AData.PlayerCount >= 2) and (AData.PlayerCount <= 4)
+          and (Length(AData.Players) >= 2) and (Length(AData.Players) <= AData.PlayerCount)
+          and (AData.Current >= 0) and (AData.Current < Length(AData.Players));
       end;
     finally
       LValue.Free;

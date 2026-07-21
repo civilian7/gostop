@@ -189,7 +189,8 @@ begin
         var LObj := LArr.Items[I] as TJSONObject;
         var LIdx := LObj.GetValue<Integer>('index', I);
 
-        var LEntry: TCharacterEntry;
+        // 고정 배열(Stats)은 자동 초기화되지 않는다 — 'stats' 키가 없으면 쓰레기값이 남으므로 명시 초기화
+        var LEntry := Default(TCharacterEntry);
         LEntry.Name := LObj.GetValue<string>('name', '');
         LEntry.AgeJob := LObj.GetValue<string>('ageJob', '');
         LEntry.Personality := LObj.GetValue<string>('personality', '');

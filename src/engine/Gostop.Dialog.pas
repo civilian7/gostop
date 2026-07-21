@@ -115,7 +115,7 @@ implementation
 
 {$REGION 'uses'}
 uses
-  Gostop.Board.Dialog,
+  Gostop.Board.DialogFrame,
   Gostop.Audio;
 {$ENDREGION}
 

@@ -7,6 +7,8 @@ uses
   System.SysUtils,
   System.Types,
   System.Classes,
+  System.Math,
+  System.Generics.Defaults,
   System.Generics.Collections,
   Winapi.Windows,
   FMX.Graphics,
@@ -26,6 +28,8 @@ type
     FFronts: TObjectDictionary<string, TBitmap>;
     FBacks: TObjectDictionary<string, TBitmap>;
     FScaled: TObjectDictionary<string, TBitmap>;
+    FScaledTick: Int64;                       // 스케일 캐시 LRU 시계(접근마다 증가)
+    FScaledUse: TDictionary<string, Int64>;   // 스케일 캐시 키 → 마지막 사용 시각(LRU 퇴출 판단)
     function LoadBitmap(const AResName: string): TBitmap;
     function ResizeStep(const ASource: TBitmap; const AWidth, AHeight: Integer): TBitmap;
     function HighQualityScale(const ASource: TBitmap; const AWidth, AHeight: Integer): TBitmap;
@@ -48,6 +52,10 @@ type
     ///   앞면을 지정한 픽셀 크기로 <b>고품질 축소</b>해 반환합니다(2배씩 단계적 축소로 앨리어싱 최소화).
     ///   같은 (ID·크기) 요청은 캐싱해 재사용한다. 원본보다 크게 요청하면 원본을 그대로 반환한다.
     /// </summary>
+    /// <remarks>
+    ///   수명 계약: 반환 비트맵은 캐시 소유이며, 캐시가 가득 차면 <b>가장 오래 사용하지 않은</b> 항목부터
+    ///   해제된다(LRU). 얻은 즉시 그리는 용도로만 쓰고, 다른 Scaled* 호출을 사이에 두고 참조를 보관하지 말 것.
+    /// </remarks>
     /// <param name="AAssetId">카드 에셋 ID.</param>
     /// <param name="AWidth">목표 너비(디바이스 픽셀).</param>
     /// <param name="AHeight">목표 높이(디바이스 픽셀).</param>
@@ -77,10 +85,12 @@ begin
   FFronts := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
   FBacks := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
   FScaled := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
+  FScaledUse := TDictionary<string, Int64>.Create;
 end;
 
 destructor TCardImageCache.Destroy;
 begin
+  FreeAndNil(FScaledUse);
   FreeAndNil(FScaled);
   FreeAndNil(FBacks);
   FreeAndNil(FFronts);
@@ -141,6 +151,7 @@ end;
 
 procedure TCardImageCache.Clear;
 begin
+  FScaledUse.Clear;
   FScaled.Clear;
   FFronts.Clear;
   FBacks.Clear;
@@ -213,7 +224,8 @@ end;
 
 function TCardImageCache.ScaledOf(const AKey: string; const ASource: TBitmap; const AWidth, AHeight: Integer): TBitmap;
 const
-  SCALED_CACHE_CAP = 240;   // 연속 리사이즈로 캐시가 무한정 커지는 것 방지
+  SCALED_CACHE_CAP = 240;    // 연속 리사이즈로 캐시가 무한정 커지는 것 방지
+  SCALED_EVICT_COUNT = 60;   // cap 도달 시 퇴출할 "가장 오래 안 쓴" 항목 수(전체 Clear 대신 부분 퇴출)
 begin
   // 원본보다 크게(확대) 요청하면 원본을 그대로 사용(불필요한 업스케일 방지)
   if (AWidth >= ASource.Width) or (AHeight >= ASource.Height) then
@@ -221,16 +233,35 @@ begin
     Exit(ASource);
   end;
 
-  if not FScaled.TryGetValue(AKey, Result) then
+  Inc(FScaledTick);
+  if FScaled.TryGetValue(AKey, Result) then
   begin
-    if FScaled.Count > SCALED_CACHE_CAP then
-    begin
-      FScaled.Clear;
-    end;
-
-    Result := HighQualityScale(ASource, AWidth, AHeight);
-    FScaled.Add(AKey, Result);
+    FScaledUse[AKey] := FScaledTick;
+    Exit;
   end;
+
+  // cap 도달 시 전체 Clear 가 아니라 LRU 부분 퇴출 — 전체 Clear 는 창 리사이즈 연속 드래그에서
+  // 화면에 쓰이는 항목까지 전부 재생성하는 스파이크를 만들고, 같은 프레임에 방금 반환한 비트맵을
+  // 해제해 버리는 use-after-free 위험도 있다. 최근 사용 항목은 절대 퇴출되지 않는다
+  if FScaled.Count >= SCALED_CACHE_CAP then
+  begin
+    var LPairs := FScaledUse.ToArray;
+    TArray.Sort<TPair<string, Int64>>(LPairs, TComparer<TPair<string, Int64>>.Construct(
+      function(const ALeft, ARight: TPair<string, Int64>): Integer
+      begin
+        Result := CompareValue(ALeft.Value, ARight.Value);   // 사용 시각 오름차순 = 오래된 것부터
+      end));
+
+    for var I := 0 to Min(SCALED_EVICT_COUNT, Length(LPairs)) - 1 do
+    begin
+      FScaled.Remove(LPairs[I].Key);      // doOwnsValues → 비트맵 해제
+      FScaledUse.Remove(LPairs[I].Key);
+    end;
+  end;
+
+  Result := HighQualityScale(ASource, AWidth, AHeight);
+  FScaled.Add(AKey, Result);
+  FScaledUse.Add(AKey, FScaledTick);
 end;
 
 function TCardImageCache.ScaledFront(const AAssetId: string; const AWidth, AHeight: Integer): TBitmap;

@@ -33,13 +33,15 @@ uses
   Gostop.Settings,
   Gostop.Board.Layout,
   Gostop.Board.Animation,
+  Gostop.Board.TurnAnim,
+  Gostop.Board.SeonGiri,
   Gostop.Board.Avatar,
   Gostop.Board.AvatarRoster,
   Gostop.Board.CardRender,
   Gostop.Board.CapturedFan,
   Gostop.Board.ControlBar,
   Gostop.Board.FanPicker,
-  Gostop.Board.Dialog,
+  Gostop.Board.DialogFrame,
   Gostop.Board.Widgets,
   Gostop.Board.OverlayRender,
   Gostop.Board.SettingsStore,
@@ -56,21 +58,14 @@ uses
   Gostop.FourPlayer,
   Gostop.CardImages,
   Gostop.Audio,
-  Gostop.Assets,
   Gostop.SaveGame,
   Gostop.Board.Settlement;
 {$ENDREGION}
 
 type
-  /// <summary>선 뽑기(밤일낮장) 진행 단계.</summary>
-  TSeonStep = (
-    seReveal,    // 각 자리 카드 공개 대기(AI 자동·사람 클릭)
-    seDecide,    // 선 확정 후 잠시 표시
-    seTie        // 동점 → 재경합 대기
-  );
-
   // TDlgBtnKind 는 Gostop.Board.Widgets 유닛으로 이동(버튼 렌더러가 소유). uses 로 참조한다.
   // TDealFly 는 Gostop.Board.Animation 유닛으로 이동(딜 애니가 소유). uses 로 참조한다.
+  // TSeonStep·TGiriRite·TSeonPick 은 Gostop.Board.SeonGiri 유닛으로 이동(선뽑기·기리 흐름 소유). uses 로 참조.
 
   // TCapturedFanSpec 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 부채 렌더가 소유). uses 로 참조.
 
@@ -78,10 +73,160 @@ type
   ///   고스톱 플레이 보드(FMX 커스텀 컨트롤). 2/3/4인 모드·좌석 배치(반시계)·렌더링·클릭 입력·AI 진행·
   ///   4인 광팔기 협상·고/스톱을 모두 담당한다. 사람은 항상 아래 자리, 나머지는 AI.
   /// </summary>
-  TGostopBoard = class(TControl, IAnimationHost)
+  TGostopBoard = class(TControl, IAnimationHost, ITurnAnimHost)
+  strict private
+  type
+    // ─── 기능별 상태 묶음(보드 내부 전용 중첩 클래스) ───
+    // 유닛으로 추출한 컨트롤러(TGiriRite 등)와 달리 보드 밖에서 쓸 일이 없는 내부 세부라
+    // strict private 중첩으로 선언하고, 보드를 직접 참조한다(같은 유닛·같은 클래스 스코프).
+
+    /// <summary>
+    ///   효과 배너(쪽·따닥·폭탄·'한장 더~' 등) 큐 + 표시 페이싱. 배너를 순서대로 하나씩, 사이에
+    ///   짧은 공백(GAP)을 두고 보여준다 — 자체 타이머 소유. 큐가 다 비면 보드의 미뤄둔 정산창
+    ///   진입(MaybeBeginGameOver)을 잇는다.
+    /// </summary>
+    TEffectBanner = class
+    strict private
+    const
+      SHOW_MS = 1500;   // 배너 1건 표시 시간
+      GAP_MS = 300;     // 배너 사이 공백(서로 다른 이벤트임을 알 수 있게)
+    var
+      FBoard: TGostopBoard;
+      FGap: Boolean;             // 공백 구간 진행 중
+      FQueue: TArray<string>;
+      FQueueIdx: Integer;
+      FText: string;             // 현재 표시 중인 문구('' = 없음)
+      FTimer: TTimer;
+      procedure ShowNext;
+      procedure TimerTick(Sender: TObject);
+    public
+      constructor Create(const ABoard: TGostopBoard);
+      destructor Destroy; override;
+      /// <summary>표시·대기·공백 중 하나라도 진행 중인가(정산창 지연 판정용).</summary>
+      function  Busy: Boolean;
+      /// <summary>배너를 큐에 넣는다. 아무것도 진행 중이 아니면 즉시 표시를 시작한다.</summary>
+      procedure Enqueue(const AText: string);
+      /// <summary>표시·큐·타이머를 모두 정리한다(판 전환·타이틀 복귀).</summary>
+      procedure Reset;
+      /// <summary>현재 표시 중인 문구('' = 없음) — 렌더(DrawEffectBanner)가 읽는다.</summary>
+      property Text: string read FText;
+    end;
+
+    /// <summary>
+    ///   게임종료 팝업 방치 시 자동진행 카운트다운. 게임속도(배속)와 무관하게 절대 초(벽시계)로
+    ///   흐르며 — FMX 타이머는 UI가 바쁠 때 틱을 흘리므로 스톱워치 실측으로 뺀다 — 일시정지 구간은
+    ///   기준점을 당겨 제외한다. 만료되면 오링 여부에 따라 보드의 타이틀 복귀/다음 판 진행을 잇는다.
+    /// </summary>
+    TAutoAdvanceCountdown = class
+    strict private
+      FBoard: TGostopBoard;
+      FLastSec: Double;     // 직전 틱에서 읽은 경과 초(일시정지 구간을 빼기 위함)
+      FRemain: Single;      // 남은 시간(초, 실수 — 숫자 축소 애니메이션용)
+      FSw: TStopwatch;      // 벽시계(틱 누적이 아니라 실제 경과 시간)
+      FTimer: TTimer;
+      procedure TimerTick(Sender: TObject);
+    public
+      constructor Create(const ABoard: TGostopBoard);
+      destructor Destroy; override;
+      /// <summary>카운트다운 진행 중인가(정산 다이얼로그의 카운트다운 표시 여부).</summary>
+      function  Active: Boolean;
+      /// <summary>지정 초부터 카운트다운을 시작한다.</summary>
+      procedure Start(const ASeconds: Single);
+      /// <summary>카운트다운을 중지한다(버튼 클릭·판 정리).</summary>
+      procedure Stop;
+      /// <summary>남은 시간(초) — 정산 다이얼로그가 숫자 축소 애니메이션에 읽는다.</summary>
+      property Remain: Single read FRemain;
+    end;
+
+    /// <summary>
+    ///   대전 설정의 슬롯머신 릴. AI 행마다 타깃 아바타를 뽑아 릴을 돌리고(45ms 스텝, 마지막
+    ///   6스텝은 절반 속도로 감속), 행별 시차를 두고 타깃에 착지시킨다. 릴 표시값(Disp)·회전
+    ///   여부(Spinning)는 다이얼로그의 라이브 행 정보(MatchRowInfo)가 읽는다. 타깃 선정(중복
+    ///   회피)·설정 도메인(FSetupAvatar 등)은 보드 소유라 직접 읽고 쓴다.
+    /// </summary>
+    TSlotSpin = class
+    strict private
+      FBoard: TGostopBoard;
+      FDisp: array [0 .. 3] of Integer;     // 릴에 현재 표시 중인 아바타
+      FRemain: array [0 .. 3] of Integer;   // 남은 스핀 스텝(0=정지)
+      FTick: Integer;
+      FTimer: TTimer;
+      function  GetDisp(const ARow: Integer): Integer;
+      function  GetSpinning(const ARow: Integer): Boolean;
+      procedure TimerTick(Sender: TObject);
+    public
+      constructor Create(const ABoard: TGostopBoard);
+      destructor Destroy; override;
+      /// <summary>모든 릴을 초기화한다(표시 -1·정지) — 대전 설정 열기.</summary>
+      procedure Clear;
+      /// <summary>남은 릴을 즉시 타깃에 착지시키고 멈춘다(시작 확정).</summary>
+      procedure SettleAll;
+      /// <summary>AI 행에 새 타깃 아바타를 뽑고 릴을 돌린다(AOnlyRow>=0면 그 행만).</summary>
+      procedure Spin(const AOnlyRow: Integer = -1);
+      /// <summary>스핀을 멈춘다(취소 — 착지 확정 없음).</summary>
+      procedure Stop;
+      /// <summary>지정 행의 릴만 멈춘다(관전 해제로 그 행이 내 자리가 될 때).</summary>
+      procedure StopRow(const ARow: Integer);
+      /// <summary>릴에 현재 표시 중인 아바타(-1=없음).</summary>
+      property Disp[const ARow: Integer]: Integer read GetDisp;
+      /// <summary>이 행의 릴이 아직 돌고 있는가.</summary>
+      property Spinning[const ARow: Integer]: Boolean read GetSpinning;
+    end;
+
+    // ─── 아래 4종은 행위 없는 상태백(state bag) — 보드 내부 전용이라 공개 필드로 둔다 ───
+
+    /// <summary>쇼당(3인) 상태 묶음 — 성립(정산 대기)과 사람 수락/거절 대기. 플로우·다이얼로그는 보드 소유.</summary>
+    TShodangState = class
+    public
+      // 성립 상태(수락자 승리 시 거절자 독박 — 정산까지 유지, 세이브 직렬화 대상)
+      Active: Boolean;
+      Caller: Integer;
+      Accepter: Integer;
+      Decliner: Integer;
+
+      // AI 쇼당 → 사람 수락/거절 대기
+      Pending: Boolean;
+      PendCaller: Integer;
+      PendAiOpp: Integer;
+      PendAiAccept: Boolean;
+      Cards: TArray<string>;   // 공개할 위협 패(AssetId)
+    end;
+
+    /// <summary>사람 차례의 카드 선택 대기 상태 — 바닥 짝 선택과 뒤집기 선택.</summary>
+    TCardChoiceState = class
+    public
+      FloorActive: Boolean;                   // 바닥 짝 선택 대기(같은 월 2장 중 고르기)
+      HandIndex: Integer;                     // 선택 중인 손패 인덱스
+      Month: Integer;                         // 선택 중인 월
+      FlipActive: Boolean;                    // 뒤집기 선택 대기(가져갈 패 고르기)
+      FlipAssets: array [0 .. 1] of string;   // 뒤집기 선택지 2장(AssetId)
+    end;
+
+    /// <summary>4인 접기(빠지는 자리) 상태 — 안내 라벨·연출 대기분.</summary>
+    TFoldState = class
+    public
+      Pos: TSeatPos;           // 빠지는 자리(물리) — 안내 라벨용
+      Sold: Boolean;           // True=광 팔고 빠짐, False=포기(죽음) — 안내 라벨용
+      PendingCount: Integer;   // 협상에서 정해진 빠지는 자리의 손패 장수(연출 대기분)
+      PendingPos: TSeatPos;
+    end;
+
+    /// <summary>시드머니·전적·판돈 배수(물리 자리별, 판 간 지속 — 세이브 직렬화 대상).</summary>
+    TSeatLedger = class
+    public
+      Stakes: Integer;                           // 판돈 배수(나가리 시 다음 판 ×2 이월, 승부 나면 1)
+      Money: array [TSeatPos] of Integer;
+      Wins: array [TSeatPos] of Integer;
+      Losses: array [TSeatPos] of Integer;
+      GaveUpLast: array [TSeatPos] of Boolean;   // 연사: 직전 게임 포기 여부(4인, 좌석별)
+      /// <summary>이 자리가 오링(파산)인가.</summary>
+      function IsBroke(const APos: TSeatPos): Boolean;
+    end;
+
   private
     FImages: TCardImageCache;
     FFeltTile: TBitmap;
+    FFeltBrush: TBrush;   // 펠트 타일 브러시(1회 구성 재사용 — 매 프레임 Bitmap 대입=픽셀 복사 회피)
     FRoster: TAvatarRoster;                     // 아바타 에셋 풀 소유·지연 로드(Gostop.Board.AvatarRoster)
     FSeatAvatar: array [TSeatPos] of Integer;   // 자리별 배정(풀 인덱스, -1=미배정)
     FHumanAvatarIdx: Integer;                   // 사람이 고른 아바타(-1=랜덤). 매치 간 유지
@@ -92,6 +237,9 @@ type
     // 버튼 공용 호버/눌림 상태(모든 버튼이 참조 — 실시간 마우스 위치·좌클릭 유지 여부)
     FMousePos: TPointF;
     FMouseDown: Boolean;
+    FHotZones: TList<TRectF>;    // 직전 페인트에서 IsHot 으로 질의된 호버 가능 rect 모음(호버 변화 감지용)
+    FCollectHotZones: Boolean;   // Paint 진행 중에만 True — 그때의 IsHot 질의만 수집
+    FLastHotZone: TRectF;        // 마우스가 마지막으로 올라 있던 호버 rect(없으면 Empty)
 
     // 일시정지(스페이스바) — 모든 진행 타이머가 이 플래그를 확인해 멈춘다
     FPaused: Boolean;
@@ -131,20 +279,17 @@ type
     FSetupCount: Integer;                        // 시작할 인원(2/3/4)
     FSetupHumanRow: Integer;                     // 내 시트 행(0-기반), -1 = 관전(전원 AI)
     FSetupAvatar: array [0 .. 3] of Integer;     // 행별 배정 아바타(릴 타깃)
-    FSlotDisp: array [0 .. 3] of Integer;        // 릴에 현재 표시 중인 아바타
-    FSlotRemain: array [0 .. 3] of Integer;      // 남은 스핀 스텝(0=정지)
-    FSlotTick: Integer;
-    FSlotTimer: TTimer;
+    FSlot: TSlotSpin;                            // 슬롯머신 릴(스텝·감속·착지·타이머는 클래스가 소유)
 
     // 매치 배치(대전 설정 결과, 매치 동안 유지)
     FSpectator: Boolean;                         // 관전 모드(사람 없음, 전원 AI)
-    FRowPos: array [0 .. 3] of TSeatPos;         // 시트 행 → 물리 위치(내 시트 = 아래)
+    FRowPos: TSeatRowMap;                        // 시트 행 → 물리 위치(내 시트 = 아래)
     FSeatSkill: array [TSeatPos] of Integer;     // 자리별 AI 난이도
     FSeatLuckRoll: array [TSeatPos] of Integer;  // 이번 판 운 굴림(0=미굴림, 5~99)
     FGame: TGameState;
     FEngine: TTurnEngine;
-    FAiObjects: TObjectList<TAiPlayer>;
-    FAgents: TArray<IPlayerAgent>;   // 게임 인덱스 → 에이전트(사람 자리는 nil)
+    FAiObjects: TObjectList<TAiPlayer>;   // AI 객체 소유(OwnsObjects). 정리는 반드시 ClearAgents 경유
+    FAgents: TArray<IPlayerAgent>;   // 게임 인덱스 → 에이전트(사람 자리는 nil). FAiObjects 의 객체를 참조
     FAiTimer: TTimer;
     FPlayerCount: Integer;
     FAiSkill: Integer;
@@ -152,16 +297,14 @@ type
     FBackColor: string;
     FStatus: string;
     FResultRows: TArray<TResultRow>;
-    FResultTitle: string;   // 정산창 제목(판돈 배수 안내, 없으면 빈 문자열) — FStakes 갱신 전 값 보존
+    FResultTitle: string;   // 정산창 제목(판돈 배수 안내, 없으면 빈 문자열) — FLedger.Stakes 갱신 전 값 보존
     FGameOverDlg: TGameOverDialog;   // 정산 다이얼로그(자기완결 컴포넌트) — 렌더만, 애니·플로우는 보드
     FAwaitingGoStop: Boolean;
 
-    // 정산창 머니 카운트 애니메이션(승자=백단위로 차오름/패자=백단위로 깎임, 모든 줄이 동시 시작·종료)
-    // 순서: 정산창 등장 → 1초 대기 → 카운트 애니메이션(FMoneyCountT) → 끝나야 다음 판 카운트다운·버튼 활성화
-    FMoneyCountDelay: Single;     // 카운트 시작 전 남은 대기 시간(초)
-    FMoneyCountT: Single;         // 0~1, 진행도
-    FMoneyCountTimer: TTimer;
-    FMoneyTickAcc: Single;        // 동전 소리 재생 간격 누적(초)
+    // 정산창 머니 카운트 애니메이션(승자=백단위로 차오름/패자=백단위로 깎임, 모든 줄이 동시 시작·종료).
+    // 순서: 정산창 등장 → 1초 대기 → 카운트(TMoneyCountAnimation, 매니저 소유 — 여기는 참조만) →
+    // 완료(OnDone)돼야 다음 판 카운트다운·버튼 활성화
+    FMoneyAnim: TMoneyCountAnimation;
     FGameOverReady: Boolean;      // 카운트 애니메이션 종료 후 True — 자동진행 카운트다운·버튼 활성화
     FGameOverPending: Boolean;    // 판은 끝났으나 진행 중인 연출(배너·흔들림)이 있어 정산창을 미루는 중
 
@@ -174,31 +317,15 @@ type
     FGwang: TGwangSale;
 
     // 시드머니·전적(물리 자리별로 판 간 지속)
-    FStakes: Integer;   // 판돈 배수(나가리 시 다음 판 ×2로 이월, 승부 나면 1로 복귀)
-    FMoney: array [TSeatPos] of Integer;
-    FWins: array [TSeatPos] of Integer;
-    FLosses: array [TSeatPos] of Integer;
-    FGaveUpLast: array [TSeatPos] of Boolean;    // 연사: 직전 게임 포기 여부(4인, 좌석별)
+    FLedger: TSeatLedger;   // 시드머니·전적·판돈 배수(물리 자리별로 판 간 지속)
 
     // 쇼당(3인): 활성 상태·관련 플레이어(게임 인덱스)
-    FShodangActive: Boolean;                     // 쇼당 성립·정산 대기(수락자 승리 시 거절자 독박)
-    FShodangCaller: Integer;                     // 쇼당 건 사람
-    FShodangAccepter: Integer;                   // 수락자(밀어줄 대상)
-    FShodangDecliner: Integer;                   // 거절자(독박 대상)
+    FShodang: TShodangState;                     // 쇼당 성립·수락 대기 상태(플로우는 보드 소유)
     FBtnShodang: TRectF;                         // 쇼당 걸기 버튼 영역
-
-    FShodangPending: Boolean;                    // AI 쇼당 → 사람 수락/거절 대기
-    FShodangPendCaller: Integer;                 // 쇼당 건 AI
-    FShodangPendAiOpp: Integer;                  // 다른 상대(AI) 인덱스
-    FShodangPendAiAccept: Boolean;               // 다른 상대(AI) 수락 여부(선결정)
-    FShodangCards: TArray<string>;               // 공개할 위협 패(AssetId)
     FShodangDlg: TShodangDialog;                 // 수락/거절 다이얼로그(자기완결 컴포넌트)
     FBtnJoin: TRectF;
     FBtnGiveUp: TRectF;
-    FGameOverTimer: TTimer;     // 게임종료 팝업 방치 시 자동진행 카운트다운
-    FGameOverRemain: Single;    // 남은 시간(초, 실수 — 숫자 축소 애니메이션용)
-    FGameOverSw: TStopwatch;    // 카운트다운을 벽시계로 재기 위한 스톱워치
-    FGameOverLastSec: Double;   // 직전 틱에서 읽은 경과 초(일시정지 구간을 빼기 위함)
+    FCountdown: TAutoAdvanceCountdown;   // 게임종료 팝업 방치 자동진행(벽시계·일시정지 보정은 클래스가 소유)
     // 고·스톱 결정 다이얼로그(자기완결 컴포넌트) — 표시/숨김은 AfterAction 이 게임 상태로 동기화
     FGoStopDlg: TGoStopPromptDialog;
     FNextStartPos: TSeatPos;   // 선(P1)의 물리 위치. 반시계로 P1→P2→P3→P4 배정
@@ -211,16 +338,10 @@ type
     // 여기서는 참조만 둔다(오프셋 조회·정산 지연 판정용). 없으면 nil.
     FShakeAnim: TShakeAnimation;
 
-    // 4인: 광을 팔거나 죽어서 빠지는 자리의 손패가 뒷패로 합쳐지는 연출
-    FFoldTimer: TTimer;
-    FFoldT: Single;               // 진행도 0~1. 1 이상이면 연출 없음
-    FFoldPos: TSeatPos;           // 빠지는 자리(물리)
-    FFoldFrom: TArray<TPointF>;   // 카드별 출발점
-    FFoldAngle: TArray<Single>;   // 카드별 출발 각도
-    FFoldSold: Boolean;           // True=광 팔고 빠짐, False=포기(죽음)
-    FFoldOnDone: TProc;
-    FFoldPendingCount: Integer;   // 협상에서 정해진 빠지는 자리의 손패 장수(연출 대기분)
-    FFoldPendingPos: TSeatPos;
+    // 4인: 광을 팔거나 죽어서 빠지는 자리의 손패가 뒷패로 합쳐지는 연출.
+    // 진행·카드 렌더는 TSitOutFoldAnimation(매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil).
+    FFoldAnim: TSitOutFoldAnimation;
+    FFold: TFoldState;   // 빠지는 자리·광판매 여부·연출 대기분(안내 라벨·연출 시작 파라미터)
 
     // 광 판매 발표(협상 후 광을 판 경우: 판 광 패 발표) — 렌더/클릭은 자기완결 다이얼로그(FGwangDlg),
     // FGwangShow 는 발표 진행 중 게이팅 플래그(입력·busy 가드), FGwangTimer 는 자동진행 유지.
@@ -233,56 +354,29 @@ type
     // 진행·렌더는 TSeatEntranceAnimation(애니 매니저)이 맡고, 여기서는 입력·렌더 게이팅만 한다.
     FReplacing: Boolean;   // 등장 연출 진행 중(입력 차단·게임오버 억제 가드)
 
-    // 선 뽑기(밤일낮장) — 새 매치 시작 시 각자 카드 1장을 뒤집어 선 결정
-    FGiriPhase: Boolean;                           // 기리(딜 전 말번 커팅) 진행 중
-    FGiriDeck: TDeck;                              // 기리 대기 중인 셔플 덱(딜 직전)
-    FGiriProceed: TProc;                           // 기리 결정 후 실제 딜 진행
+    // 딜 전 의식(기리·선 뽑기) — 상태 머신·타이머는 Gostop.Board.SeonGiri 컨트롤러가 소유(보드 소유·해제).
+    // 보드에는 렌더 히트 rect 만 남는다(TFanPicker/DrawSeonPick 이 채우고 MouseDown 이 소비).
+    FGiriRite: TGiriRite;                          // 기리(딜 전 말번 커팅) 컨트롤러
     FGiriRects: TList<TRectF>;                     // 기리 카드 클릭 영역
     FBtnTung: TRectF;                              // 퉁(컷 안 함) 버튼
-    FGiriAiTimer: TTimer;                          // AI(또는 관전) 말번의 기리를 화면에 보여준 뒤 자동 결정하는 지연 타이머
-    FGiriClosing: Boolean;                         // 컷(또는 퉁) 결정 후, 덱이 그 지점으로 모이는 연출 진행 중
-    FGiriCloseT: Single;                           // 위 연출 진행률(0~1)
-    FGiriCloseTimer: TTimer;
-    FGiriClosePt: TPointF;                         // 카드들이 모여드는 지점(클릭한 카드 또는 퉁 버튼 위치)
-    FGiriPendingCut: Integer;                      // 연출이 끝나면 실제로 적용할 컷 인덱스(-1=퉁)
-    FGiriSplitting: Boolean;                       // 컷일 때: 모은 뒤 좌우로 갈라 자리를 바꾸는 연출 진행 중
-    FGiriSplitT: Single;                           // 위 연출 진행률(0~1)
-    FGiriAiHoverStep: Integer;                      // AI 말번이 결정 전에 카드를 훑어보는 연출 단계(0=아직 안 봄)
+    FSeonPick: TSeonPick;                          // 선 뽑기(밤일낮장) 컨트롤러
+    FSeonRect: array [TSeatPos] of TRectF;         // 선 뽑기 각 카드 rect(사람 클릭 히트)
 
-    FSeonPicking: Boolean;                         // 선 뽑기 진행 중
-    FSeonStep: TSeonStep;                          // 현재 단계
-    FSeonIsDay: Boolean;                           // 낮(큰 월=선) / 밤(작은 월=선)
-    FSeonDeck: TDeck;                              // 뽑기용 셔플 덱(48장)
-    FSeonWinner: Integer;                          // 확정된 선 물리위치(Ord), -1=미결정
-    FSeonTicks: Integer;                           // 현재 단계 경과 틱(지연용)
-    FSeonHumanTimeoutTicks: Integer;                // 사람 카드만 남아 대기 중인 경과 틱(방치 시 자동 공개)
-    FSeonTimer: TTimer;                            // AI 자동 공개·단계 페이싱
-    FSeonCard: array [TSeatPos] of THwatuCard;     // 각 물리 위치가 뒤집은 카드
-    FSeonHasCard: array [TSeatPos] of Boolean;     // 이번 라운드 경합자(카드 배정됨)
-    FSeonRevealed: array [TSeatPos] of Boolean;    // 앞면 공개됨
-    FSeonRect: array [TSeatPos] of TRectF;         // 각 카드 rect(사람 클릭 히트)
-
-    // 보너스 뽑기(뒷패 펼쳐 고르기) UI + 가져오기 비행 애니메이션
+    // 보너스 뽑기(뒷패 펼쳐 고르기) UI + 가져오기 비행 애니메이션.
+    // 비행 진행은 TProgressAnimation(매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil = 비행 없음).
     FBonusRects: TList<TRectF>;   // 펼쳐진 뒷패 카드 rect(인덱스 = 뒷패 인덱스)
-    FPickActive: Boolean;         // 고른 카드 비행 중
+    FPickAnim: TProgressAnimation;
     FPickIndex: Integer;
     FPickFrom: TPointF;
     FPickTo: TPointF;
-    FPickT: Single;
-    FPickTimer: TTimer;
 
     // 국진(9월 열끗) → 쌍피 이동 연출. 게임이 끝나고 정산이 국진을 쌍피로 해석했을 때,
     // 획득 더미 안에서 열끗 무리 → 피 무리로 카드가 옮겨가는 걸 보여준다.
     // 국진은 덱에 한 장뿐이라 대상은 항상 카드 1장·플레이어 1명이다.
+    // 진행·비행 렌더는 TGukjinMoveAnimation(매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil).
     FGukjinAsPi: array [TSeatPos] of Boolean;   // 이 자리의 국진을 피 무리로 그릴지(이동 완료 후 True)
-    FGukjinMoveActive: Boolean;                 // 이동 연출 진행 중
+    FGukjinAnim: TGukjinMoveAnimation;
     FGukjinMoveDone: Boolean;                   // 이번 판에서 이동 판정을 이미 했는지(중복 시작 방지)
-    FGukjinMoveSeat: TSeatPos;                  // 이동 중인 자리
-    FGukjinMovePileIndex: Integer;              // Captured 안에서의 국진 인덱스(더미에서 뺄 대상)
-    FGukjinMoveFrom: TRectF;                    // 열끗 자리
-    FGukjinMoveTo: TRectF;                      // 피 자리
-    FGukjinMoveT: Single;                       // 0~1 진행도
-    FGukjinMoveTimer: TTimer;
 
     // 애니메이션 매니저 — 등록된 연출들을 단일 타이머로 구동한다(Gostop.Board.Animation).
     // 보드가 비대해져 개별 연출을 점진 이관 중이며, 나가리(무승부)가 첫 입주자다.
@@ -303,40 +397,16 @@ type
     // 셔플 연출(딜 직전) 단계 게이팅 플래그(입력·렌더 가드). 실제 연출은 TShuffleAnimation(매니저)
     FShuffling: Boolean;
 
-    // 단계 애니메이션(놓기→뒤집기→먹기)
-    FDisplay: TGameState;            // 애니 중 표시용 상태(진행 중일 때만, 아니면 nil)
-    FAnimTimer: TTimer;
-    FAnimStage: Integer;            // 0=없음,1=놓기,2=뒤집기,3=멈춤,4=먹기
-    FEffectStage: Integer;          // 뻑·따닥 등 효과 배너를 띄울 단계(실제 결과가 눈에 보이는 시점에 맞춤)
-    FAnimT: Single;                 // 현재 단계 진행(0~1)
-    FAnimActor: Integer;
-    FAnimPlayed: TArray<THwatuCard>;
-    FAnimDrawn: TArray<THwatuCard>;
-    FAnimCaptured: TArray<THwatuCard>;
-    FAnimStealCount: Integer;       // 이번 먹기 단계에서 상대 획득더미에서 뺏어온 피 장수(0=없음)
-    FAnimDrawSoundIdx: Integer;     // 뒤집기 단계에서 소리를 재생한 마지막 카드 인덱스(보너스 재뒤집기 다중 카드용)
-    FAnimPlayedFrom: TPointF;
-    FAnimDrawnFrom: TPointF;
-    FFlySources: TArray<TPointF>;
-    FFlyTargets: TArray<TPointF>;
-    FFlyIsPi: TArray<Boolean>;        // 먹기 단계에서 이 카드가 "상대에게서 뺏어온 피"인지(2단 비행용)
-    FCaptureConvergePt: TPointF;      // 뺏은 피가 1단계로 모이는 지점(싼 무더기가 있던 자리)
-    FRestCards: TArray<THwatuCard>;   // 먹히기 직전 짝 위에 얹혀 대기하는 카드(낸/뒤집은 패)
-    FRestPts: TArray<TPointF>;
-    FAnimDone: TProc;
+    // 턴 애니메이션(놓기→뒤집기→먹기). 진행·표시용 상태(Display)·플라이어 렌더는
+    // TTurnAnimation(Gostop.Board.TurnAnim, 매니저 소유)이 맡고 여기서는 참조만 둔다(없으면 nil).
+    // 진행 중이면 RState 가 애니의 Display 를 읽고, 입력·오버레이는 Assigned(FTurnAnim)으로 게이팅한다.
+    FTurnAnim: TTurnAnimation;
     FClickRect: TRectF;             // 사람이 클릭한 손패 rect(놓기 애니 출발점)
 
-    // 특수 상황(쪽·따닥·싹쓸이·폭탄·흔들기·뻑·총통 등) 배너
+    // 특수 상황(쪽·따닥·싹쓸이·폭탄·흔들기·뻑·총통 등) 배너 — 큐·페이싱·타이머는 TEffectBanner
+    // (strict private 중첩 클래스)가 소유. 여기는 이벤트 수집 목록과 배너 객체만 둔다.
     FTurnEvents: TList<TPlayEvent>;
-    FEffectText: string;
-    FEffectTimer: TTimer;
-    // 한 턴에 이벤트가 여러 개 겹치면(예: 보너스패로 "한장 더~" 뜬 뒤 다시 뒤집어 뻑 발생) 한꺼번에
-    // 합쳐 보여주지 않고 순서대로 하나씩, 사이에 짧은 공백을 두고 보여준다
-    FEffectQueue: TArray<string>;
-    FEffectQueueIdx: Integer;
-    FEffectGap: Boolean;
-    FTurnSpecialKind: TPlayEventKind;   // 이번 턴 대표 특수 이벤트(먹기 단계에 재생)
-    FTurnSpecialPri: Integer;
+    FEffect: TEffectBanner;
     // 좌석별 자기완결 아바타 액터(표정 상태·전환 애니를 스스로 관리). 화난 표정 등은
     // FAvatarActors[pos].HoldExpression 명령만 하면 지정시간 뒤 알아서 평상시로 돌아온다.
     FAvatarActors: array [TSeatPos] of TAvatarActor;
@@ -350,19 +420,15 @@ type
     FHandIndexMap: TList<Integer>;
     FFloorRects: TList<TRectF>;
     FFloorIndexMap: TList<Integer>;
-    FChoosing: Boolean;
-    FChooseHandIndex: Integer;
-    FChooseMonth: Integer;
-    FFlipChoosing: Boolean;            // 뒤집기 선택 대기(가져갈 패 고르기)
-    FFlipOptAssets: array [0 .. 1] of string;
+    FChoice: TCardChoiceState;   // 바닥 짝 선택·뒤집기 선택 대기 상태
     FHoverHand: Integer;
     FHoverBonus: Integer;
-    FHoverGiri: Integer;
 
     FOnStateChanged: TNotifyEvent;
     FOnGameOver: TNotifyEvent;
 
     procedure AiTimerTick(Sender: TObject);
+    procedure ClearAgents;
     procedure ClearGame(const ADeleteSave: Boolean = True);
     procedure GenerateFeltTile;
     procedure AfterAction;
@@ -384,7 +450,6 @@ type
     procedure ResolveNegotiation(const AP2Give, AP3Give, AP4Sell: Boolean);
     procedure BeginSitOutFold(const APos: TSeatPos; const ACount: Integer; const ASold: Boolean; const AOnDone: TProc);
     procedure FoldSitOutThenPlay;
-    procedure FoldTimerTick(Sender: TObject);
     procedure DrawSitOutFold;
     procedure ShowGwangSaleDialog;
     procedure GwangTimerTick(Sender: TObject);
@@ -397,27 +462,16 @@ type
     procedure ProceedAfterSeon;
     procedure BeginSeonPick;
     function  MalbeonPos: TSeatPos;
-    procedure RequestGiri(const ADeck: TDeck; const AProceed: TProc);
-    procedure ResolveGiri(const ACutIndex: Integer);
-    procedure GiriAiTimerTick(Sender: TObject);
-    procedure BeginGiriClose(const APendingCut: Integer);
-    procedure GiriCloseTimerTick(Sender: TObject);
+    procedure RequestGiri(const ADeck: TDeck; const AProceed: TProc<TDeck>);
     function  FanGeometry: TFanGeometry;
     procedure DrawGiri;
     function  SeonActivePositions: TArray<TSeatPos>;
     function  SeonPosLabel(const APos: TSeatPos): string;
-    procedure SeonDealRound;
-    procedure SeonRevealPos(const APos: TSeatPos);
-    procedure SeonCheckRoundComplete;
-    procedure SeonEvaluate;
-    procedure SeonFinish;
-    procedure SeonTimerTick(Sender: TObject);
     procedure DrawSeonPick;
     procedure BeginShuffleEffect(const AOnDone: TProc);
     procedure BeginDealAnimation(const AFloor: TArray<THwatuCard>; const ACounts: TArray<Integer>; const AOnDone: TProc);
     function  DealDeckPoint: TPointF;
     procedure StartBonusPick(const AStockIndex: Integer);
-    procedure PickTick(Sender: TObject);
     procedure DrawBonusDraw;
     procedure BuildFinalSummary;
     function  PresentationBusy: Boolean;
@@ -427,15 +481,6 @@ type
     procedure EnterFlipChoice;
     function RState: TGameState;
     procedure StartTurnAnimation(const ABefore: TGameState; const AOnDone: TProc);
-    procedure AnimTick(Sender: TObject);
-    procedure ComputeDrawWindows(out AWinStart, AFlyEnd, AWinEnd: TArray<Single>; out ATotalMs: Single);
-    procedure AnimAdvanceStage;
-    procedure AnimApplyStageStart(const AStage: Integer);
-    procedure AnimApplyStageEnd(const AStage: Integer);
-    procedure FinishAnimation;
-    procedure DrawFlyers;
-    procedure DrawFlyerCard(const ACenter: TPointF; const AAssetId: string; const AFlip: Boolean;
-      const AProgress: Single; const ASquashY: Single = 1.0);
     procedure DrawEffectBanner;
     procedure BeginNagariAnim;
     // IAnimationHost 구현(Gostop.Board.Animation) — 나머지(CenterRegion·CardSize·ShakeOffsetX·
@@ -449,11 +494,8 @@ type
     procedure ForceSpeech(const ASeat: TSeatPos; const AText: string);
     procedure MaybeShowSpeech;
     procedure DrawSpeechBubble;
-    procedure EffectTimerTick(Sender: TObject);
     procedure CollectTurnEffects;
     procedure QueueEffect(const AText: string);
-    procedure ShowNextQueuedEffect;
-    procedure PlayTurnSound;
     function CapturedAnchor(const AActor: Integer): TPointF;
     function FloorMatchOrdinal(const AFloorIndex, AMonth: Integer): Integer;
     function CanCaptureCard(const ACard: THwatuCard): Boolean;
@@ -476,8 +518,6 @@ type
       const AAnchorBottom, AReverse, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
     function  CapturedFanSpec(const APos: TSeatPos; const AIsHuman: Boolean): TCapturedFanSpec;
     procedure BeginGukjinMove;
-    procedure GukjinMoveTick(Sender: TObject);
-    procedure DrawGukjinMove;
     function  GukjinSlotRect(const AGameIndex, APileIndex: Integer; const AGukjinAsPi: Boolean): TRectF;
     procedure DrawCardRotated(const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single; const AAssetId: string; const ABack: Boolean);
     procedure DrawHumanHand(const ARegion: TRectF);
@@ -510,8 +550,6 @@ type
     function  MatchRowInfo(const ARow: Integer): TMatchRowInfo;
     procedure ToggleSpectator;
     procedure StartMatchFromSetup;
-    procedure StartSlotSpin(const AOnlyRow: Integer = -1);
-    procedure SlotTick(Sender: TObject);
     procedure ComputeRowPos;
     function  PickUnusedAvatar: Integer;
     function  AvatarName(const AIndex: Integer): string;
@@ -527,15 +565,12 @@ type
     procedure DrawCenter(const ARegion: TRectF);
     function FloorLayout(const AFloor: TList<THwatuCard>): TArray<TRectF>;
     function CardCenterInFloor(const AFloor: TList<THwatuCard>; const AAssetId: string): TPointF;
-    function IsCapturedAsset(const AAssetId: string): Boolean;
-    function FloorMonthCenter(const AMonth: Integer): TPointF;
     procedure DrawRegion(const ARegion: TRectF; const AHighlight: Boolean);
     function SeatRegion(const APos: TSeatPos): TRectF;
     function CenterRegion: TRectF;
     procedure DrawNegotiation;
     procedure GameOverContinue;
     procedure GameOverQuit;
-    procedure GameOverTimerTick(Sender: TObject);
     procedure ShowGoStopDialog;
     procedure DrawShodangButton;
     function  HumanCanShodang: Boolean;
@@ -548,8 +583,8 @@ type
     function  DrawStdDialog(const ATitle: string; const AWidth, AHeight: Single): TRectF;
     procedure EndStdDialog;
     procedure DialogPopTick(Sender: TObject);
-    procedure MoneyCountTick(Sender: TObject);
     function  AdjustColor(const AColor: TAlphaColor; const ADelta: Integer): TAlphaColor;
+    function  HotZoneAt(const APoint: TPointF): TRectF;
     function  IsHot(const ARect: TRectF): Boolean;
     function  IsPressed(const ARect: TRectF): Boolean;
     function  DrawStdButton(const ARect: TRectF; const ACaption: string; const AKind: TDlgBtnKind;
@@ -568,6 +603,7 @@ type
     procedure MouseDownFloorChoice(const LPoint: TPointF);
     procedure MouseDownPlayHand(const LPoint: TPointF);
   protected
+    procedure DoPaintScene;
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Single); override;
@@ -617,7 +653,6 @@ const
   AI_SKILL_VALUES: array [0 .. 3] of Integer = (30, 50, 70, 100);
   GAME_MODE_LABELS: array [2 .. 4] of string = ('맞고', '삼파전', '광팔어유');   // 2/3/4인 모드 별칭
   GAME_OVER_COUNTDOWN_SECONDS = 5.0;   // 게임종료 팝업 방치 시 자동진행까지의 대기 시간(초)
-  MONEY_TICK_INTERVAL = 0.09;          // 정산 금액이 오르는 동안 동전 소리 간격(초)
 
 // 군용담요 텍스처용 결정론적 섬유 잡음(-32..31). 좌표 해시 기반(Random 미사용).
 function FeltNoise(const AX, AY: Integer): Integer;
@@ -654,106 +689,8 @@ begin
   end;
 end;
 
-// AAfter에 없는(=빠져나간) ABefore의 카드들(AssetId 기준, 카드마다 고유)
-function CardsRemoved(const ABefore, AAfter: TList<THwatuCard>): TArray<THwatuCard>;
-begin
-  var LSeen := TDictionary<string, Boolean>.Create;
-  try
-    for var LCard in AAfter do
-    begin
-      LSeen.AddOrSetValue(LCard.AssetId, True);
-    end;
-
-    var LList := TList<THwatuCard>.Create;
-    try
-      for var LCard in ABefore do
-      begin
-        if not LSeen.ContainsKey(LCard.AssetId) then
-        begin
-          LList.Add(LCard);
-        end;
-      end;
-
-      Result := LList.ToArray;
-    finally
-      LList.Free;
-    end;
-  finally
-    LSeen.Free;
-  end;
-end;
-
-// ABefore에 없던(=새로 들어온) AAfter의 카드들
-function CardsAdded(const ABefore, AAfter: TList<THwatuCard>): TArray<THwatuCard>;
-begin
-  Result := CardsRemoved(AAfter, ABefore);
-end;
-
-// AssetId로 목록에서 카드 1장 제거(있으면 True)
-function RemoveCardByAsset(const AList: TList<THwatuCard>; const AAssetId: string): Boolean;
-begin
-  for var I := 0 to AList.Count - 1 do
-  begin
-    if AList[I].AssetId = AAssetId then
-    begin
-      AList.Delete(I);
-      Exit(True);
-    end;
-  end;
-
-  Result := False;
-end;
-
-// 턴 대표 사운드 우선순위(단일 채널이라 한 턴에 하나만 낸다). 0 = 특수 아님
-function EventSoundPriority(const AKind: TPlayEventKind): Integer;
-begin
-  case AKind of
-    pekBomb:
-      begin
-        Result := 100;
-      end;
-    pekChongtong:
-      begin
-        Result := 95;
-      end;
-    pekSambbeok:
-      begin
-        Result := 90;
-      end;
-    pekSseul:
-      begin
-        Result := 80;
-      end;
-    pekTtadak:
-      begin
-        Result := 75;
-      end;
-    pekJjok:
-      begin
-        Result := 70;
-      end;
-    pekShake:
-      begin
-        Result := 65;
-      end;
-    pekBbeok, pekJabbeok, pekYeonbbeok, pekCheotbbeok:
-      begin
-        Result := 60;
-      end;
-    pekReverseGo:
-      begin
-        Result := 85;   // 역고는 판을 뒤집는 선언이라 고/스톱보다 크게 알린다
-      end;
-    pekGo, pekStop:
-      begin
-        Result := 50;
-      end;
-  else
-    begin
-      Result := 0;
-    end;
-  end;
-end;
+// CardsRemoved/CardsAdded/RemoveCardByAsset/EventSoundPriority 는 Gostop.Board.TurnAnim 유닛으로
+// 이동(턴 애니가 소유하는 상태 차이 계산·사운드 우선순위).
 
 // 특수 상황 이벤트 → 배너 문구('' = 배너 없음)
 function EventEffectLabel(const AKind: TPlayEventKind): string;
@@ -822,33 +759,400 @@ end;
 
 // SortIndexList 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 정렬이 소유).
 
+{$REGION 'TGostopBoard.TEffectBanner'}
+constructor TGostopBoard.TEffectBanner.Create(const ABoard: TGostopBoard);
+begin
+  inherited Create;
+  FBoard := ABoard;
+  FTimer := TTimer.Create(nil);
+  FTimer.Enabled := False;
+  FTimer.OnTimer := TimerTick;
+end;
+
+destructor TGostopBoard.TEffectBanner.Destroy;
+begin
+  FTimer.Free;
+  inherited Destroy;
+end;
+
+function TGostopBoard.TEffectBanner.Busy: Boolean;
+begin
+  Result := (FText <> '') or FGap or (Length(FQueue) > 0) or FTimer.Enabled;
+end;
+
+procedure TGostopBoard.TEffectBanner.Enqueue(const AText: string);
+begin
+  if AText = '' then
+  begin
+    Exit;
+  end;
+
+  // 지금 아무것도 표시/대기 중이 아니면(빈 큐 + 타이머 꺼짐) 바로 시작, 아니면 큐에 쌓아 순서를 지킴
+  var LWasIdle := (FText = '') and (not FGap) and (not FTimer.Enabled);
+  FQueue := FQueue + [AText];
+  if LWasIdle then
+  begin
+    ShowNext;
+  end;
+end;
+
+procedure TGostopBoard.TEffectBanner.Reset;
+begin
+  FText := '';
+  FQueue := nil;
+  FQueueIdx := 0;
+  FGap := False;
+  FTimer.Enabled := False;
+end;
+
+procedure TGostopBoard.TEffectBanner.ShowNext;
+begin
+  if FQueueIdx > High(FQueue) then
+  begin
+    FText := '';
+    FQueue := nil;
+    FQueueIdx := 0;
+    Exit;
+  end;
+
+  FText := FQueue[FQueueIdx];
+  Inc(FQueueIdx);
+  FGap := False;
+  FTimer.Interval := SHOW_MS;
+  FTimer.Enabled := False;
+  FTimer.Enabled := True;
+end;
+
+procedure TGostopBoard.TEffectBanner.TimerTick(Sender: TObject);
+begin
+  if FBoard.FPaused then
+  begin
+    Exit;
+  end;
+
+  FTimer.Enabled := False;
+
+  if FGap then
+  begin
+    // 공백 구간이 끝났으면 다음 이벤트 배너를 이어서 표시
+    ShowNext;
+  end
+  else
+  begin
+    FText := '';
+    if FQueueIdx <= High(FQueue) then
+    begin
+      // 보여줄 배너가 더 있으면 곧바로 잇지 않고 짧은 공백을 둬 서로 다른 이벤트임을 알 수 있게 한다
+      FGap := True;
+      FTimer.Interval := GAP_MS;
+      FTimer.Enabled := True;
+    end
+    else
+    begin
+      FQueue := nil;
+      FQueueIdx := 0;
+      FBoard.MaybeBeginGameOver;   // 배너가 다 끝났으니 미뤄둔 정산창이 있으면 지금 띄운다
+    end;
+  end;
+
+  FBoard.Repaint;
+end;
+{$ENDREGION}
+
+{$REGION 'TGostopBoard.TAutoAdvanceCountdown'}
+constructor TGostopBoard.TAutoAdvanceCountdown.Create(const ABoard: TGostopBoard);
+begin
+  inherited Create;
+  FBoard := ABoard;
+  FTimer := TTimer.Create(nil);
+  FTimer.Interval := 16;   // ~60fps(숫자 축소 애니메이션용)
+  FTimer.Enabled := False;
+  FTimer.OnTimer := TimerTick;
+end;
+
+destructor TGostopBoard.TAutoAdvanceCountdown.Destroy;
+begin
+  FTimer.Free;
+  inherited Destroy;
+end;
+
+function TGostopBoard.TAutoAdvanceCountdown.Active: Boolean;
+begin
+  Result := FTimer.Enabled;
+end;
+
+procedure TGostopBoard.TAutoAdvanceCountdown.Start(const ASeconds: Single);
+begin
+  FRemain := ASeconds;
+  FSw := TStopwatch.StartNew;
+  FLastSec := 0;
+  FTimer.Enabled := True;
+end;
+
+procedure TGostopBoard.TAutoAdvanceCountdown.Stop;
+begin
+  FTimer.Enabled := False;
+end;
+
+// 게임종료 팝업 방치 카운트다운. 다 되면 자동진행(오링된 휴먼이면 타이틀로, 아니면 새게임)
+procedure TGostopBoard.TAutoAdvanceCountdown.TimerTick(Sender: TObject);
+begin
+  if FBoard.FPaused then
+  begin
+    // 멈춰 있는 동안은 시간이 흐르지 않게 기준점만 현재로 당겨 둔다
+    FLastSec := FSw.Elapsed.TotalSeconds;
+    Exit;
+  end;
+
+  if (FBoard.FGame = nil) or (FBoard.FGame.Phase <> gpFinished) then
+  begin
+    FTimer.Enabled := False;
+    Exit;
+  end;
+
+  // 게임속도(배속)와 무관하게 절대 초로 흘러야 함(속도를 올려도 다음 판까지 기다리는
+  // 시간이 짧아지지 않게) — 다른 애니메이션과 달리 배속을 곱하지 않는다.
+  //
+  // 타이머 간격을 그대로 빼면 안 된다. FMX 타이머는 UI가 바쁠 때(AI 연산·리페인트) 틱을
+  // 흘려버려서, 16ms씩 누적하면 5초 카운트다운이 실제로는 그보다 오래 걸린다.
+  // 스톱워치로 실제 경과 시간을 재서 빼야 표시되는 초가 진짜 초가 된다.
+  var LNow := FSw.Elapsed.TotalSeconds;
+  FRemain := FRemain - (LNow - FLastSec);
+  FLastSec := LNow;
+  if FRemain > 0 then
+  begin
+    FBoard.Repaint;
+    Exit;
+  end;
+
+  FTimer.Enabled := False;
+  var LHumanBroke := (not FBoard.FSpectator) and (FBoard.FHumanIndex >= 0) and (FBoard.FLedger.IsBroke(spBottom));
+  if LHumanBroke then
+  begin
+    FBoard.GameOverQuit;
+  end
+  else
+  begin
+    FBoard.GameOverContinue;
+  end;
+end;
+{$ENDREGION}
+
+{$REGION 'TGostopBoard.TSeatLedger'}
+function TGostopBoard.TSeatLedger.IsBroke(const APos: TSeatPos): Boolean;
+begin
+  Result := Money[APos] <= 0;
+end;
+{$ENDREGION}
+
+{$REGION 'TGostopBoard.TSlotSpin'}
+constructor TGostopBoard.TSlotSpin.Create(const ABoard: TGostopBoard);
+begin
+  inherited Create;
+  FBoard := ABoard;
+  FTimer := TTimer.Create(nil);
+  FTimer.Interval := 45;   // 릴 1스텝 간격
+  FTimer.Enabled := False;
+  FTimer.OnTimer := TimerTick;
+end;
+
+destructor TGostopBoard.TSlotSpin.Destroy;
+begin
+  FTimer.Free;
+  inherited Destroy;
+end;
+
+procedure TGostopBoard.TSlotSpin.Clear;
+begin
+  for var R := Low(FDisp) to High(FDisp) do
+  begin
+    FDisp[R] := -1;
+    FRemain[R] := 0;
+  end;
+
+  FTimer.Enabled := False;
+end;
+
+function TGostopBoard.TSlotSpin.GetDisp(const ARow: Integer): Integer;
+begin
+  Result := FDisp[ARow];
+end;
+
+function TGostopBoard.TSlotSpin.GetSpinning(const ARow: Integer): Boolean;
+begin
+  Result := FRemain[ARow] > 0;
+end;
+
+procedure TGostopBoard.TSlotSpin.SettleAll;
+begin
+  FTimer.Enabled := False;
+  for var R := 0 to FBoard.FSetupCount - 1 do
+  begin
+    if (R <> FBoard.FSetupHumanRow) and (FRemain[R] > 0) then
+    begin
+      FRemain[R] := 0;
+      FDisp[R] := FBoard.FSetupAvatar[R];
+    end;
+  end;
+end;
+
+// 스핀 시작: AI 행에 새 타깃 아바타를 뽑고 릴을 돌린다(AOnlyRow>=0면 그 행만)
+procedure TGostopBoard.TSlotSpin.Spin(const AOnlyRow: Integer);
+begin
+  FBoard.LoadAvatarPool;
+  if FBoard.FRoster.Pool.Count = 0 then
+  begin
+    Exit;
+  end;
+
+  for var R := 0 to FBoard.FSetupCount - 1 do
+  begin
+    if R = FBoard.FSetupHumanRow then
+    begin
+      FBoard.FSetupAvatar[R] := -1;
+      FRemain[R] := 0;
+      Continue;
+    end;
+
+    if (AOnlyRow >= 0) and (R <> AOnlyRow) then
+    begin
+      Continue;
+    end;
+
+    FBoard.FSetupAvatar[R] := -1;   // 먼저 비워 중복 회피 계산에서 제외
+    FBoard.FSetupAvatar[R] := FBoard.PickUnusedAvatar;
+    FDisp[R] := Random(FBoard.FRoster.Pool.Count);
+    FRemain[R] := 14 + R * 5 + Random(4);   // 행마다 시차를 두고 멈춤(예전보다 짧게)
+  end;
+
+  FTick := 0;
+  FTimer.Enabled := True;
+  TGostopAudio.Instance.Play('card_deal');
+end;
+
+procedure TGostopBoard.TSlotSpin.Stop;
+begin
+  FTimer.Enabled := False;
+end;
+
+procedure TGostopBoard.TSlotSpin.StopRow(const ARow: Integer);
+begin
+  FRemain[ARow] := 0;
+end;
+
+procedure TGostopBoard.TSlotSpin.TimerTick(Sender: TObject);
+begin
+  if FBoard.FPaused then
+  begin
+    Exit;
+  end;
+
+  if not FBoard.FMatchSetupOpen then
+  begin
+    FTimer.Enabled := False;
+    Exit;
+  end;
+
+  Inc(FTick);
+  var LSpinning := False;
+  for var R := 0 to FBoard.FSetupCount - 1 do
+  begin
+    if FRemain[R] <= 0 then
+    begin
+      Continue;
+    end;
+
+    // 마지막 6스텝은 절반 속도로 감속(슬롯머신 느낌)
+    if (FRemain[R] > 6) or ((FTick and 1) = 0) then
+    begin
+      Dec(FRemain[R]);
+      if FRemain[R] = 0 then
+      begin
+        FDisp[R] := FBoard.FSetupAvatar[R];   // 타깃에 착지
+        TGostopAudio.Instance.Play('card_place');
+      end
+      else
+      begin
+        FDisp[R] := (FDisp[R] + 1) mod FBoard.FRoster.Pool.Count;
+      end;
+    end;
+
+    if FRemain[R] > 0 then
+    begin
+      LSpinning := True;
+    end;
+  end;
+
+  if not LSpinning then
+  begin
+    FTimer.Enabled := False;
+  end;
+
+  FBoard.Repaint;
+end;
+{$ENDREGION}
+
 {$REGION 'TGostopBoard'}
 constructor TGostopBoard.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   HitTest := True;
+  // 상태백(중첩 클래스) — 필드만 담는 묶음이라 기본 0 초기화로 충분
+  FShodang := TShodangState.Create;
+  FChoice := TCardChoiceState.Create;
+  FFold := TFoldState.Create;
+  FLedger := TSeatLedger.Create;
   FBackColor := 'red';
   FHoverHand := -1;
   FHoverBonus := -1;
-  FHoverGiri := -1;
   FPlayerCount := 2;
   FAiSkill := 70;
   FStatus := '새 게임을 시작하세요';
   FGiriRects := TList<TRectF>.Create;
-  FGiriAiTimer := TTimer.Create(Self);
-  FGiriAiTimer.Interval := 1100;
-  FGiriAiTimer.Enabled := False;
-  FGiriAiTimer.OnTimer := GiriAiTimerTick;
-  FGukjinMoveTimer := TTimer.Create(Self);
-  FGukjinMoveTimer.Interval := 16;   // ~60fps
-  FGukjinMoveTimer.Enabled := False;
-  FGukjinMoveTimer.OnTimer := GukjinMoveTick;
-  FGiriCloseTimer := TTimer.Create(Self);
-  FGiriCloseTimer.Interval := 16;   // ~60fps
-  FGiriCloseTimer.Enabled := False;
-  FGiriCloseTimer.OnTimer := GiriCloseTimerTick;
+  FGiriRite := TGiriRite.Create(Self);
+  // 컷 인덱스(-1=퉁) → 카드들이 모여들 지점. 히트 rect(FGiriRects/FBtnTung)는 보드 소유라 보드가 답한다
+  FGiriRite.OnCutPoint :=
+    function(AIndex: Integer): TPointF
+    begin
+      if (AIndex >= 0) and (AIndex < FGiriRects.Count) then
+      begin
+        var LR := FGiriRects[AIndex];
+        Result := PointF((LR.Left + LR.Right) / 2, (LR.Top + LR.Bottom) / 2);
+      end
+      else
+      begin
+        Result := PointF((FBtnTung.Left + FBtnTung.Right) / 2, (FBtnTung.Top + FBtnTung.Bottom) / 2);
+      end;
+    end;
+  FGiriRite.OnStateChanged :=
+    procedure
+    begin
+      if Assigned(FOnStateChanged) then
+      begin
+        FOnStateChanged(Self);
+      end;
+    end;
+  FSeonPick := TSeonPick.Create(Self);
+  FSeonPick.OnPosLabel :=
+    function(APos: TSeatPos): string
+    begin
+      Result := SeonPosLabel(APos);
+    end;
+  FSeonPick.OnStatus :=
+    procedure(AText: string)
+    begin
+      FStatus := AText;
+    end;
+  FSeonPick.OnStateChanged := FGiriRite.OnStateChanged;
+  FSeonPick.OnFinish :=
+    procedure(AWinner: TSeatPos)
+    begin
+      FNextStartPos := AWinner;
+      ProceedAfterSeon;
+    end;
   FHandRects := TList<TRectF>.Create;
   FHandIndexMap := TList<Integer>.Create;
+  FHotZones := TList<TRectF>.Create;
   FFloorRects := TList<TRectF>.Create;
   FFloorIndexMap := TList<Integer>.Create;
   FAiObjects := TObjectList<TAiPlayer>.Create(True);
@@ -858,33 +1162,14 @@ begin
   FAiTimer.Interval := 650;
   FAiTimer.Enabled := False;
   FAiTimer.OnTimer := AiTimerTick;
-  FAnimTimer := TTimer.Create(Self);
-  FAnimTimer.Interval := 16;   // ~60fps
-  FAnimTimer.Enabled := False;
-  FAnimTimer.OnTimer := AnimTick;
   FTurnEvents := TList<TPlayEvent>.Create;
-  FEffectTimer := TTimer.Create(Self);
-  FEffectTimer.Interval := 1500;
-  FEffectTimer.Enabled := False;
-  FEffectTimer.OnTimer := EffectTimerTick;
+  FEffect := TEffectBanner.Create(Self);
   FLastSpeechGameIndex := -1;
-  FSeonTimer := TTimer.Create(Self);
-  FSeonTimer.Interval := 600;
-  FSeonTimer.Enabled := False;
-  FSeonTimer.OnTimer := SeonTimerTick;
   FDialogPopTimer := TTimer.Create(Self);
   FDialogPopTimer.Interval := 16;   // ~60fps
   FDialogPopTimer.Enabled := False;
   FDialogPopTimer.OnTimer := DialogPopTick;
-  FMoneyCountTimer := TTimer.Create(Self);
-  FMoneyCountTimer.Interval := 16;   // ~60fps
-  FMoneyCountTimer.Enabled := False;
-  FMoneyCountTimer.OnTimer := MoneyCountTick;
   FBonusRects := TList<TRectF>.Create;
-  FPickTimer := TTimer.Create(Self);
-  FPickTimer.Interval := 16;   // ~60fps
-  FPickTimer.Enabled := False;
-  FPickTimer.OnTimer := PickTick;
   FAvatarRects := TList<TRectF>.Create;
   FHumanAvatarIdx := -1;
   for var LP := spTop to spRight do
@@ -893,18 +1178,12 @@ begin
     FSeatSkill[LP] := 70;
   end;
 
-  FSlotTimer := TTimer.Create(Self);
-  FSlotTimer.Interval := 45;
-  FSlotTimer.Enabled := False;
-  FSlotTimer.OnTimer := SlotTick;
+  FSlot := TSlotSpin.Create(Self);
   FGwangTimer := TTimer.Create(Self);
   FGwangTimer.Interval := 2600;   // 광 판매 발표 표시 시간
   FGwangTimer.Enabled := False;
   FGwangTimer.OnTimer := GwangTimerTick;
-  FGameOverTimer := TTimer.Create(Self);
-  FGameOverTimer.Interval := 16;   // ~60fps(숫자 축소 애니메이션용)
-  FGameOverTimer.Enabled := False;
-  FGameOverTimer.OnTimer := GameOverTimerTick;
+  FCountdown := TAutoAdvanceCountdown.Create(Self);
   FNegAnimTimer := TTimer.Create(Self);
   FNegAnimTimer.Interval := 33;   // ~30fps 흔들림
   FNegAnimTimer.Enabled := False;
@@ -917,11 +1196,6 @@ begin
     FAvatarActors[LP] := TAvatarActor.Create(FAnimMgr);   // 매니저 생성 뒤에 주입
   end;
   FNagariAnim := nil;
-  FFoldTimer := TTimer.Create(Self);
-  FFoldTimer.Interval := 16;    // ~60fps
-  FFoldTimer.Enabled := False;
-  FFoldTimer.OnTimer := FoldTimerTick;
-  FFoldT := 1;                  // 연출 없음 상태로 시작
   FSetupHumanRow := 0;
   FRowPos[0] := spTop;
   FRowPos[1] := spBottom;
@@ -945,14 +1219,24 @@ begin
   FreeAndNil(FBonusRects);
   FreeAndNil(FAvatarRects);
   FreeAndNil(FRoster);   // 아바타 풀·절차 폴백 비트맵 전부 해제(TAvatarRoster.Destroy)
+  FreeAndNil(FFeltBrush);
   FreeAndNil(FFeltTile);
   FreeAndNil(FImages);
   FreeAndNil(FFloorIndexMap);
   FreeAndNil(FFloorRects);
+  FreeAndNil(FHotZones);
   FreeAndNil(FHandIndexMap);
   FreeAndNil(FHandRects);
   FreeAndNil(FGiriRects);
-  FreeAndNil(FGiriDeck);
+  FreeAndNil(FGiriRite);   // 내부 타이머·대기 덱 함께 해제
+  FreeAndNil(FSeonPick);   // 내부 타이머·뽑기 덱 함께 해제
+  FreeAndNil(FEffect);     // 배너 큐·내부 타이머 함께 해제
+  FreeAndNil(FCountdown);  // 카운트다운 내부 타이머 함께 해제
+  FreeAndNil(FSlot);       // 슬롯 릴 내부 타이머 함께 해제
+  FreeAndNil(FShodang);
+  FreeAndNil(FChoice);
+  FreeAndNil(FFold);
+  FreeAndNil(FLedger);
   for var LP := Low(TSeatPos) to High(TSeatPos) do
   begin
     FAvatarActors[LP].Free;
@@ -963,38 +1247,33 @@ begin
   inherited Destroy;
 end;
 
+// AI 에이전트 일괄 정리. 순서 계약: 반드시 인터페이스 배열(FAgents)을 먼저 비운 뒤 소유 리스트
+// (FAiObjects)를 비운다 — TAiPlayer 는 참조 카운트 비활성(_AddRef/_Release=-1) 구현이라, 소유
+// 리스트가 먼저 객체를 해제하면 FAgents 에 남은 인터페이스가 해제된 VMT 를 가리키는 AV 가 된다.
+// 두 컬렉션을 따로 비우지 말고 항상 이 헬퍼를 경유할 것.
+procedure TGostopBoard.ClearAgents;
+begin
+  FAgents := nil;
+  if Assigned(FAiObjects) then
+  begin
+    FAiObjects.Clear;
+  end;
+end;
+
 procedure TGostopBoard.ClearGame(const ADeleteSave: Boolean);
 begin
   FAiTimer.Enabled := False;
-  FAnimTimer.Enabled := False;
-  if Assigned(FEffectTimer) then
-  begin
-    FEffectTimer.Enabled := False;
-  end;
 
-  // 기리 대기 상태 정리(대기 중 취소 시 덱 누수 방지)
-  FGiriPhase := False;
-  FGiriProceed := nil;
-  FGiriAiTimer.Enabled := False;
-  FGiriClosing := False;
-  FGiriSplitting := False;
-  FGiriCloseTimer.Enabled := False;
-  FreeAndNil(FGiriDeck);
+  // 기리 대기 상태 정리(대기 중 취소 시 덱 누수 방지 — 컨트롤러가 타이머·덱을 함께 정리)
+  FGiriRite.Reset;
 
   // 쇼당 상태 정리
-  FShodangActive := False;
-  FShodangPending := False;
+  FShodang.Active := False;
+  FShodang.Pending := False;
 
   // 잔상·스테일 상태 리셋(타이틀 복귀 시 배너·고/스톱 플래그 잔존 방지)
   FAwaitingGoStop := False;
-  FEffectText := '';
-  FEffectQueue := nil;
-  FEffectQueueIdx := 0;
-  FEffectGap := False;
-  if Assigned(FEffectTimer) then
-  begin
-    FEffectTimer.Enabled := False;
-  end;
+  FEffect.Reset;
 
   for var LP := Low(TSeatPos) to High(TSeatPos) do
   begin
@@ -1006,27 +1285,14 @@ begin
   FLastSpeechGameIndex := -1;   // 말풍선 상태 자체는 위 아바타 액터 Reset 이 이미 지움
   FResultRows := nil;
   FResultTitle := '';
-  if Assigned(FSeonTimer) then
-  begin
-    FSeonTimer.Enabled := False;
-  end;
-
-  FSeonPicking := False;
-  FreeAndNil(FSeonDeck);
+  FSeonPick.Reset;       // 선 뽑기 취소(타이머·덱 정리)
   FDealing := False;     // 실제 딜 애니는 아래 FAnimMgr.Clear 가 정리
   FShuffling := False;   // 실제 셔플 애니는 아래 FAnimMgr.Clear 가 정리
-  if Assigned(FPickTimer) then
-  begin
-    FPickTimer.Enabled := False;
-  end;
-
-  FPickActive := False;
+  FPickAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제
   FAvatarPicking := False;
-  FAnimStage := 0;
-  FAnimDone := nil;
-  FreeAndNil(FDisplay);
-  FChoosing := False;
-  FFlipChoosing := False;
+  FTurnAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제(표시용 Display 클론 포함)
+  FChoice.FloorActive := False;
+  FChoice.FlipActive := False;
   FNegotiating := False;
   if Assigned(FNegAnimTimer) then
   begin
@@ -1034,24 +1300,11 @@ begin
   end;
 
   FShakeAnim := nil;   // 흔들림 오프셋 제거(실제 애니는 아래 FAnimMgr.Clear 가 정리)
-  if Assigned(FFoldTimer) then
-  begin
-    FFoldTimer.Enabled := False;
-  end;
-
-  FFoldT := 1;
-  FFoldOnDone := nil;
-  FFoldFrom := nil;
-  FFoldAngle := nil;
+  FFoldAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제(진행 중 취소 시 OnDone 미호출 = 기존 시맨틱)
   FGameOverPending := False;
 
   // 국진 → 쌍피 이동 상태도 판마다 초기화(안 하면 다음 판에서 이동을 건너뛰거나 표시가 남는다)
-  if Assigned(FGukjinMoveTimer) then
-  begin
-    FGukjinMoveTimer.Enabled := False;
-  end;
-
-  FGukjinMoveActive := False;
+  FGukjinAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제
   FGukjinMoveDone := False;
   for var LP := Low(TSeatPos) to High(TSeatPos) do
   begin
@@ -1073,15 +1326,9 @@ begin
   end;
 
   FGwangShow := False;
-  if Assigned(FGameOverTimer) then
-  begin
-    FGameOverTimer.Enabled := False;
-  end;
+  FCountdown.Stop;
 
-  if Assigned(FMoneyCountTimer) then
-  begin
-    FMoneyCountTimer.Enabled := False;
-  end;
+  FMoneyAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제
   FGameOverReady := False;
 
   FReplacing := False;   // 등장 연출 애니는 위 FAnimMgr.Clear 가 제거
@@ -1124,12 +1371,7 @@ begin
 
   FHoverHand := -1;
   FHoverBonus := -1;
-  FHoverGiri := -1;
-  FAgents := nil;
-  if Assigned(FAiObjects) then
-  begin
-    FAiObjects.Clear;
-  end;
+  ClearAgents;
 
   FreeAndNil(FEngine);
   FreeAndNil(FGame);
@@ -1171,6 +1413,12 @@ begin
       FFeltTile.Unmap(LData);
     end;
   end;
+
+  // 브러시는 여기서 한 번만 구성한다 — TBrushBitmap.Bitmap 대입은 Assign(픽셀 복사)이라
+  // 페인트 경로에서 매 프레임 반복하면 128×128 복사 + 텍스처 재준비 비용이 든다
+  FFeltBrush := TBrush.Create(TBrushKind.Bitmap, 0);
+  FFeltBrush.Bitmap.Bitmap := FFeltTile;
+  FFeltBrush.Bitmap.WrapMode := TWrapMode.Tile;
 end;
 
 function TGostopBoard.SeatLabel(const APhysicalSeat: Integer): string;
@@ -1180,22 +1428,15 @@ begin
 end;
 
 // 물리 위치의 선 기준 논리 좌석(0=선). 4인 역할 판정용
+// 좌석 매핑 계산 본문은 Gostop.Board.Layout(TSeatMapping)으로 분리 — 보드 상태를 값으로 넘기는 위임 래퍼
 function TGostopBoard.LogicalSeatOf(const APos: TSeatPos): Integer;
 begin
-  Result := (Ord(APos) - Ord(FNextStartPos) + 4) mod 4;
+  Result := TSeatMapping.LogicalSeatOf(FNextStartPos, APos);
 end;
 
 function TGostopBoard.PhysicalPos(const AGameIndex: Integer): TSeatPos;
 begin
-  // 2/3인: 대전 설정의 시트 행(P1..PN) = 게임 인덱스 → 물리 위치(내 시트=아래)
-  if FPlayerCount <= 3 then
-  begin
-    Result := FRowPos[EnsureRange(AGameIndex, 0, 3)];
-    Exit;
-  end;
-
-  // 4인: 게임 인덱스 → 논리 좌석(FSeatMap) → 선(FNextStartPos) 기준 반시계 물리 위치
-  Result := TSeatPos((Ord(FNextStartPos) + FSeatMap[AGameIndex]) mod 4);
+  Result := TSeatMapping.PhysicalPos(FPlayerCount, FRowPos, FSeatMap, FNextStartPos, AGameIndex);
 end;
 
 procedure TGostopBoard.NewGame(const APlayerCount: Integer; const AiSkill: Integer; const AStartPos: TSeatPos; const ANewMatch: Boolean);
@@ -1205,19 +1446,19 @@ begin
   FAiSkill := AiSkill;
   FNextStartPos := AStartPos;
   FAwaitingGoStop := False;
-  FShodangActive := False;   // 쇼당 상태 초기화(매 게임)
-  FShodangPending := False;
+  FShodang.Active := False;   // 쇼당 상태 초기화(매 게임)
+  FShodang.Pending := False;
 
   // 새 매치면 시드머니·전적·판돈 배수 리셋
   if ANewMatch then
   begin
-    FStakes := 1;
+    FLedger.Stakes := 1;
     for var LP := spTop to spRight do
     begin
-      FMoney[LP] := FConfig.SeedMoney;
-      FWins[LP] := 0;
-      FLosses[LP] := 0;
-      FGaveUpLast[LP] := False;   // 연사 추적 초기화
+      FLedger.Money[LP] := FConfig.SeedMoney;
+      FLedger.Wins[LP] := 0;
+      FLedger.Losses[LP] := 0;
+      FLedger.GaveUpLast[LP] := False;   // 연사 추적 초기화
     end;
   end;
 
@@ -1249,207 +1490,17 @@ end;
 // 좌석을 말번으로 잘못 골랐다(맞고에서 사람이 선이어도 기리 화면에 사람이 뽑히던 버그).
 function TGostopBoard.MalbeonPos: TSeatPos;
 begin
-  var LCycle: TArray<TSeatPos>;
-  case FPlayerCount of
-    2:
-      begin
-        LCycle := [spTop, spBottom];
-      end;
-    3:
-      begin
-        LCycle := [spTop, spLeft, spBottom];
-      end;
-  else
-    begin
-      LCycle := [spTop, spLeft, spBottom, spRight];
-    end;
-  end;
-
-  var LSeonIdx := 0;
-  for var I := 0 to High(LCycle) do
-  begin
-    if LCycle[I] = FNextStartPos then
-    begin
-      LSeonIdx := I;
-      Break;
-    end;
-  end;
-
-  Result := LCycle[(LSeonIdx - 1 + Length(LCycle)) mod Length(LCycle)];
+  Result := TSeatMapping.MalbeonPos(FPlayerCount, FNextStartPos);
 end;
 
 // 기리: 딜 직전 말번에게 덱 커팅 권리. 기리 자체는 매번 실행되고(카드 장수가 너무 적을 때만 예외),
 // 말번이 사람이든 AI든 화면에 부채꼴로 펼쳐 보여준다. 사람은 직접 클릭해서 컷/퉁을 고르고,
 // AI(또는 관전)는 잠시 보여준 뒤 자동으로 결정한다(그 결정 확률은 GiriAiTimerTick 참조 — 컷 60%/퉁 40%).
-procedure TGostopBoard.RequestGiri(const ADeck: TDeck; const AProceed: TProc);
+// 기리(딜 전 말번 커팅) 시작 — 흐름·타이머는 TGiriRite 컨트롤러가 소유. 여기서는 말번이 자동
+// (AI/관전)인지 판단해 넘기고, 덱 소유권과 진행 콜백(덱 해제 책임 포함)을 위임한다.
+procedure TGostopBoard.RequestGiri(const ADeck: TDeck; const AProceed: TProc<TDeck>);
 begin
-  FGiriDeck := ADeck;
-  FGiriProceed := AProceed;
-
-  if ADeck.Count <= 10 then
-  begin
-    ResolveGiri(-1);   // 컷할 여지가 너무 적으면 그대로(퉁) 진행
-    Exit;
-  end;
-
-  FGiriPhase := True;
-  Repaint;
-  if Assigned(FOnStateChanged) then
-  begin
-    FOnStateChanged(Self);
-  end;
-
-  if FSpectator or (MalbeonPos <> spBottom) then
-  begin
-    // AI(또는 관전) 말번 → 카드를 몇 번 훑어보는 연출 후 자동으로 결정(과정이 보이도록)
-    FGiriAiHoverStep := 0;
-    FGiriAiTimer.Interval := 380;
-    FGiriAiTimer.Enabled := True;
-  end;
-  // 사람이 말번이면 여기서 더 할 일 없음 — MouseDownGiri가 클릭을 기다린다
-end;
-
-// AI(또는 관전) 말번의 기리 과정을 보여준다: 카드 몇 장을 훑어보듯 호버를 옮겨가며(소리 포함)
-// 고민하는 연출을 몇 차례 반복한 뒤, 마지막에 절반 확률로 임의 위치 컷(아니면 퉁)을 확정한다
-procedure TGostopBoard.GiriAiTimerTick(Sender: TObject);
-const
-  HOVER_PREVIEW_STEPS = 3;
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if (not FGiriPhase) or (FGiriDeck = nil) then
-  begin
-    FGiriAiTimer.Enabled := False;
-    Exit;
-  end;
-
-  Inc(FGiriAiHoverStep);
-  if FGiriAiHoverStep <= HOVER_PREVIEW_STEPS then
-  begin
-    if FGiriRects.Count > 0 then
-    begin
-      var LNew := Random(FGiriRects.Count);
-      if (LNew = FHoverGiri) and (FGiriRects.Count > 1) then
-      begin
-        LNew := (LNew + 1) mod FGiriRects.Count;
-      end;
-
-      FHoverGiri := LNew;
-      TGostopAudio.Instance.Play('ui_hover');
-      Repaint;
-    end;
-
-    Exit;   // 타이머 계속 반복 — 다음 훑어보기로
-  end;
-
-  FGiriAiTimer.Enabled := False;
-  FHoverGiri := -1;
-
-  // 컷 60% / 퉁 40%
-  var LCut := -1;
-  if Random(100) < 60 then
-  begin
-    LCut := 4 + Random(FGiriDeck.Count - 8);
-  end;
-
-  BeginGiriClose(LCut);
-end;
-
-// 컷(또는 퉁) 결정 직후: 실제로 적용하기 전에, 카드들이 그 지점으로 모여드는 짧은 연출을 먼저 보여준다
-procedure TGostopBoard.BeginGiriClose(const APendingCut: Integer);
-begin
-  FGiriPendingCut := APendingCut;
-  FGiriClosing := True;
-  FGiriCloseT := 0;
-  FHoverGiri := -1;
-
-  if (APendingCut >= 0) and (APendingCut < FGiriRects.Count) then
-  begin
-    var LR := FGiriRects[APendingCut];
-    FGiriClosePt := PointF((LR.Left + LR.Right) / 2, (LR.Top + LR.Bottom) / 2);
-  end
-  else
-  begin
-    FGiriClosePt := PointF((FBtnTung.Left + FBtnTung.Right) / 2, (FBtnTung.Top + FBtnTung.Bottom) / 2);
-  end;
-
-  TGostopAudio.Instance.Play('card_flip');
-  FGiriCloseTimer.Enabled := True;
-  Repaint;
-end;
-
-// 위 연출 진행 타이머. 퉁은 "모으기"까지만, 컷은 "모으기" 후 "가르기"까지 이어간 뒤
-// 그때 비로소 실제 컷/퉁을 적용하고 딜로 진행한다
-procedure TGostopBoard.GiriCloseTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if FGiriClosing then
-  begin
-    FGiriCloseT := FGiriCloseT + 0.045 * FGameSpeed;   // 모으기 총 ~350ms
-    if FGiriCloseT >= 1 then
-    begin
-      FGiriCloseT := 1;
-      FGiriClosing := False;
-      if FGiriPendingCut >= 0 then
-      begin
-        // 컷이면 모은 뒤 갈라 자리를 바꾸는 연출로 이어감
-        FGiriSplitting := True;
-        FGiriSplitT := 0;
-        TGostopAudio.Instance.Play('card_flip');
-      end
-      else
-      begin
-        // 퉁이면 모으는 것으로 연출 종료 → 바로 적용
-        FGiriCloseTimer.Enabled := False;
-        ResolveGiri(FGiriPendingCut);
-        Exit;
-      end;
-    end;
-  end
-  else
-  if FGiriSplitting then
-  begin
-    FGiriSplitT := FGiriSplitT + 0.04 * FGameSpeed;   // 가르기 총 ~400ms
-    if FGiriSplitT >= 1 then
-    begin
-      FGiriCloseTimer.Enabled := False;
-      FGiriSplitting := False;
-      ResolveGiri(FGiriPendingCut);
-      Exit;
-    end;
-  end
-  else
-  begin
-    FGiriCloseTimer.Enabled := False;
-    Exit;
-  end;
-
-  Repaint;
-end;
-
-// 기리 결정 적용: ACutIndex>=0이면 그 위치에서 컷, 아니면 퉁(그대로). 이어서 딜 진행
-procedure TGostopBoard.ResolveGiri(const ACutIndex: Integer);
-begin
-  FGiriPhase := False;
-  FHoverGiri := -1;
-  if (ACutIndex >= 0) and Assigned(FGiriDeck) then
-  begin
-    FGiriDeck.Cut(ACutIndex);
-  end;
-
-  var LProceed := FGiriProceed;
-  FGiriProceed := nil;
-  if Assigned(LProceed) then
-  begin
-    LProceed();
-  end;
+  FGiriRite.Start(ADeck, FSpectator or (MalbeonPos <> spBottom), AProceed);
 end;
 
 // 기리/보너스 뽑기 다이얼로그 공통 지오메트리. 기리(딜 전 전체 덱 커팅)가 항상 최대 장수 케이스이므로
@@ -1474,7 +1525,7 @@ end;
 // 넘기고, 카드 클릭 판정 rect(FGiriRects)와 퉁 버튼 rect(FBtnTung)를 돌려받는다.
 procedure TGostopBoard.DrawGiri;
 begin
-  if FGiriDeck = nil then
+  if FGiriRite.Deck = nil then
   begin
     Exit;
   end;
@@ -1490,14 +1541,14 @@ begin
   LModel.IsGiri := True;
   LModel.AvatarBmp := NormalAvatarBitmap(FSeatAvatar[LMalbeon]);
   LModel.AvatarName := SeatDisplayName(LMalbeon);
-  LModel.CardCount := FGiriDeck.Count;
-  LModel.HoverIndex := FHoverGiri;
-  LModel.Closing := FGiriClosing;
-  LModel.CloseT := FGiriCloseT;
-  LModel.Splitting := FGiriSplitting;
-  LModel.SplitT := FGiriSplitT;
-  LModel.PendingCut := FGiriPendingCut;
-  LModel.ClosePt := FGiriClosePt;
+  LModel.CardCount := FGiriRite.Deck.Count;
+  LModel.HoverIndex := FGiriRite.HoverIndex;
+  LModel.Closing := FGiriRite.Closing;
+  LModel.CloseT := FGiriRite.CloseT;
+  LModel.Splitting := FGiriRite.Splitting;
+  LModel.SplitT := FGiriRite.SplitT;
+  LModel.PendingCut := FGiriRite.PendingCut;
+  LModel.ClosePt := FGiriRite.ClosePt;
 
   TFanPicker.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FGiriRects, FBtnTung);
 
@@ -1517,7 +1568,7 @@ begin
     var LDeck := TDeck.Create(CfgDeckOptions);
     LDeck.ShuffleSecure;
     RequestGiri(LDeck,
-      procedure
+      procedure(ADeck: TDeck)
       var
         LCounts: TArray<Integer>;   // 클로저(딜 완료 콜백)가 캡처하므로 var 블록 선언(인라인 캡처 금지)
       begin
@@ -1527,7 +1578,7 @@ begin
           LConfig := TDealConfig.Custom(3, 7, 6);
         end;
 
-        var LTable := TDealer.Deal(FGiriDeck, LConfig);
+        var LTable := TDealer.Deal(ADeck, LConfig);
         try
           FSeatMap := nil;   // 2/3인은 좌석맵 미사용
           var LNames: TArray<string>;
@@ -1538,7 +1589,7 @@ begin
           LTable.Free;
         end;
 
-        FreeAndNil(FGiriDeck);
+        ADeck.Free;   // 기리가 넘긴 덱 — 해제 책임도 함께 넘어온다
 
         for var I := 0 to FPlayerCount - 1 do
         begin
@@ -1565,23 +1616,10 @@ begin
   end;
 end;
 
-// 선 뽑기에 참여하는 물리 위치 목록(사람은 항상 아래=spBottom)
+// 선 뽑기에 참여하는 물리 위치 목록(사람은 항상 아래=spBottom) — 턴 진행 사이클과 동일
 function TGostopBoard.SeonActivePositions: TArray<TSeatPos>;
 begin
-  case FPlayerCount of
-    2:
-      begin
-        Result := [spTop, spBottom];
-      end;
-    3:
-      begin
-        Result := [spTop, spLeft, spBottom];
-      end;
-  else
-    begin
-      Result := [spTop, spLeft, spBottom, spRight];
-    end;
-  end;
+  Result := TSeatMapping.TurnCycle(FPlayerCount);
 end;
 
 function TGostopBoard.SeonPosLabel(const APos: TSeatPos): string;
@@ -1589,243 +1627,11 @@ begin
   Result := SeatDisplayName(APos);
 end;
 
+// 선 뽑기(밤일낮장) 시작 — 흐름·타이머는 TSeonPick 컨트롤러가 소유. 경합 자리와 관전 여부만 넘긴다.
+// 확정 시 OnFinish(생성자에서 배선)가 FNextStartPos 설정 + ProceedAfterSeon 을 이어간다.
 procedure TGostopBoard.BeginSeonPick;
 begin
-  FreeAndNil(FSeonDeck);
-  FSeonDeck := TDeck.Create;   // 표준 48장(보너스 제외 — 월 비교가 명확)
-  FSeonDeck.ShuffleSecure;
-
-  // 낮/밤 판정: 시스템 시계(06:00~17:59 = 낮 → 큰 월이 선, 그 외 = 밤 → 작은 월이 선)
-  FSeonIsDay := (HourOf(Now) >= 6) and (HourOf(Now) < 18);
-  FSeonWinner := -1;
-
-  for var LP := spTop to spRight do
-  begin
-    FSeonHasCard[LP] := False;
-    FSeonRevealed[LP] := False;
-  end;
-
-  for var LPos in SeonActivePositions do
-  begin
-    FSeonHasCard[LPos] := True;
-  end;
-
-  FSeonPicking := True;
-  SeonDealRound;
-
-  Repaint;
-  if Assigned(FOnStateChanged) then
-  begin
-    FOnStateChanged(Self);
-  end;
-end;
-
-procedure TGostopBoard.SeonDealRound;
-begin
-  // 경합자 수만큼 카드가 필요 — 부족하면 덱 재구성(동점 재경합이 많을 때 안전장치)
-  var LNeed := 0;
-  for var LP := spTop to spRight do
-  begin
-    if FSeonHasCard[LP] then
-    begin
-      Inc(LNeed);
-    end;
-  end;
-
-  if FSeonDeck.Count < LNeed then
-  begin
-    FSeonDeck.Build(TDeckOptions.Standard);
-    FSeonDeck.ShuffleSecure;
-  end;
-
-  for var LP := spTop to spRight do
-  begin
-    if FSeonHasCard[LP] then
-    begin
-      FSeonCard[LP] := FSeonDeck.Draw;
-      FSeonRevealed[LP] := False;
-    end;
-  end;
-
-  if FSeonIsDay then
-  begin
-    FStatus := '밤일낮장(낮) — 큰 월이 선. 내 카드를 클릭해 뒤집으세요';
-  end
-  else
-  begin
-    FStatus := '밤일낮장(밤) — 작은 월이 선. 내 카드를 클릭해 뒤집으세요';
-  end;
-
-  FSeonStep := seReveal;
-  FSeonTicks := 0;
-  FSeonHumanTimeoutTicks := 0;
-  FSeonTimer.Enabled := True;
-end;
-
-procedure TGostopBoard.SeonRevealPos(const APos: TSeatPos);
-begin
-  if (not FSeonHasCard[APos]) or FSeonRevealed[APos] then
-  begin
-    Exit;
-  end;
-
-  FSeonRevealed[APos] := True;
-  TGostopAudio.Instance.Play('card_flip');
-  Repaint;
-  SeonCheckRoundComplete;
-end;
-
-procedure TGostopBoard.SeonCheckRoundComplete;
-begin
-  if FSeonStep <> seReveal then
-  begin
-    Exit;
-  end;
-
-  for var LP := spTop to spRight do
-  begin
-    if FSeonHasCard[LP] and (not FSeonRevealed[LP]) then
-    begin
-      Exit;   // 아직 안 뒤집은 자리 있음
-    end;
-  end;
-
-  SeonEvaluate;
-end;
-
-procedure TGostopBoard.SeonEvaluate;
-begin
-  // 경합자 중 낮=최대 월 / 밤=최소 월을 찾는다
-  var LBest := -1;
-  for var LP := spTop to spRight do
-  begin
-    if FSeonHasCard[LP] then
-    begin
-      var LM := FSeonCard[LP].Month;
-      if LBest < 0 then
-      begin
-        LBest := LM;
-      end
-      else
-      if FSeonIsDay and (LM > LBest) then
-      begin
-        LBest := LM;
-      end
-      else
-      if (not FSeonIsDay) and (LM < LBest) then
-      begin
-        LBest := LM;
-      end;
-    end;
-  end;
-
-  var LWinners := TList<TSeatPos>.Create;
-  try
-    for var LP := spTop to spRight do
-    begin
-      if FSeonHasCard[LP] and (FSeonCard[LP].Month = LBest) then
-      begin
-        LWinners.Add(LP);
-      end;
-    end;
-
-    if LWinners.Count = 1 then
-    begin
-      FSeonWinner := Ord(LWinners[0]);
-      FStatus := Format('%s 선(先)!', [SeonPosLabel(LWinners[0])]);
-      TGostopAudio.Instance.Play('sfx_go');
-      FSeonStep := seDecide;
-      FSeonTicks := 0;
-    end
-    else
-    begin
-      // 동점 → 동점자만 재경합(나머지는 이번 매치 선 후보에서 제외)
-      for var LP := spTop to spRight do
-      begin
-        FSeonHasCard[LP] := False;
-      end;
-
-      for var LW in LWinners do
-      begin
-        FSeonHasCard[LW] := True;
-      end;
-
-      FStatus := '동점! 재경합합니다';
-      FSeonStep := seTie;
-      FSeonTicks := 0;
-    end;
-  finally
-    LWinners.Free;
-  end;
-
-  Repaint;
-  if Assigned(FOnStateChanged) then
-  begin
-    FOnStateChanged(Self);
-  end;
-end;
-
-procedure TGostopBoard.SeonFinish;
-begin
-  FSeonTimer.Enabled := False;
-  FSeonPicking := False;
-  FreeAndNil(FSeonDeck);
-  FNextStartPos := TSeatPos(FSeonWinner);
-  ProceedAfterSeon;
-end;
-
-procedure TGostopBoard.SeonTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if (not FSeonPicking) or (FSeonDeck = nil) then
-  begin
-    FSeonTimer.Enabled := False;
-    Exit;
-  end;
-
-  Inc(FSeonTicks);
-  case FSeonStep of
-    seReveal:
-      begin
-        // AI 자리를 한 자리씩 자동 공개(사람=spBottom은 클릭 대기, 관전 모드면 전부 자동)
-        for var LP := spTop to spRight do
-        begin
-          if FSeonHasCard[LP] and (not FSeonRevealed[LP]) and ((LP <> spBottom) or FSpectator) then
-          begin
-            SeonRevealPos(LP);
-            Exit;
-          end;
-        end;
-
-        // 남은 것은 사람 클릭뿐 → 5초(절대 시간, 배속 무관) 방치되면 자동 공개
-        if FSeonHasCard[spBottom] and (not FSeonRevealed[spBottom]) then
-        begin
-          Inc(FSeonHumanTimeoutTicks);
-          if FSeonHumanTimeoutTicks * Integer(FSeonTimer.Interval) >= 5000 then
-          begin
-            SeonRevealPos(spBottom);
-          end;
-        end;
-      end;
-    seDecide:
-      begin
-        if FSeonTicks >= 3 then   // ~1.8초 표시 후 진행
-        begin
-          SeonFinish;
-        end;
-      end;
-    seTie:
-      begin
-        if FSeonTicks >= 2 then   // ~1.2초 후 재경합
-        begin
-          SeonDealRound;
-        end;
-      end;
-  end;
+  FSeonPick.Start(SeonActivePositions, FSpectator);
 end;
 
 procedure TGostopBoard.DrawSeonPick;
@@ -1833,7 +1639,7 @@ begin
   // 자리 영역(포커테이블식) — 선 확정 자리는 강조
   for var LP := spTop to spRight do
   begin
-    DrawRegion(SeatRegion(LP), FSeonWinner = Ord(LP));
+    DrawRegion(SeatRegion(LP), FSeonPick.Winner = Ord(LP));
   end;
 
   // 게임 시작 최초 화면부터 아바타·정보 패널 표시
@@ -1844,7 +1650,7 @@ begin
   var LPanel := DrawStdDialog('', Max(Width * 0.34, 420.0), 130.0);
   DrawLabel(RectF(LPanel.Left, LPanel.Top + 14, LPanel.Right, LPanel.Top + 46), '선(先) 뽑기 · 밤일낮장', TAlphaColors.White, 24);
   var LSub := '';
-  if FSeonIsDay then
+  if FSeonPick.IsDay then
   begin
     LSub := '낮 — 가장 큰 월이 선';
   end
@@ -1856,10 +1662,10 @@ begin
   DrawLabel(RectF(LPanel.Left, LPanel.Top + 48, LPanel.Right, LPanel.Top + 74), LSub, $FFFFE08A, 15);
 
   // 확정 시 패널 안에 선 발표
-  if FSeonWinner >= 0 then
+  if FSeonPick.Winner >= 0 then
   begin
     DrawLabel(RectF(LPanel.Left, LPanel.Top + 82, LPanel.Right, LPanel.Top + 116),
-      Format('▶ %s 선(先) ◀', [SeonPosLabel(TSeatPos(FSeonWinner))]), $FFFFD54A, 20);
+      Format('▶ %s 선(先) ◀', [SeonPosLabel(TSeatPos(FSeonPick.Winner))]), $FFFFD54A, 20);
   end;
 
   EndStdDialog;
@@ -1874,14 +1680,14 @@ begin
     FSeonRect[LPos] := LRect;
 
     // 선 확정 강조 테두리
-    if FSeonWinner = Ord(LPos) then
+    if FSeonPick.Winner = Ord(LPos) then
     begin
       Canvas.StrokeRound(RectF(LRect.Left - 5, LRect.Top - 5, LRect.Right + 5, LRect.Bottom + 5), 7, $FFFFD54A, 4);
     end;
 
-    if FSeonRevealed[LPos] then
+    if FSeonPick.Revealed[LPos] then
     begin
-      DrawCardRotated(LCX, LCY, CS.Width, CS.Height, 0, FSeonCard[LPos].AssetId, False);
+      DrawCardRotated(LCX, LCY, CS.Width, CS.Height, 0, FSeonPick.Card[LPos].AssetId, False);
     end
     else
     begin
@@ -1890,21 +1696,21 @@ begin
 
     // 자리명(+ 공개 시 월)
     var LText := SeonPosLabel(LPos);
-    if FSeonRevealed[LPos] then
+    if FSeonPick.Revealed[LPos] then
     begin
-      LText := LText + Format('  %d월', [FSeonCard[LPos].Month]);
+      LText := LText + Format('  %d월', [FSeonPick.Card[LPos].Month]);
     end;
 
     DrawLabel(RectF(LCX - 90, LCY + CS.Height / 2 + 4, LCX + 90, LCY + CS.Height / 2 + 28), LText, TAlphaColors.White, 15);
 
     // 선 라벨
-    if FSeonWinner = Ord(LPos) then
+    if FSeonPick.Winner = Ord(LPos) then
     begin
       DrawLabel(RectF(LCX - 60, LCY - CS.Height / 2 - 28, LCX + 60, LCY - CS.Height / 2 - 4), '선(先)', $FFFFD54A, 19);
     end;
 
     // 사람 클릭 유도(관전 모드엔 없음)
-    if (LPos = spBottom) and (not FSpectator) and FSeonHasCard[LPos] and (not FSeonRevealed[LPos]) and (FSeonWinner < 0) then
+    if (LPos = spBottom) and (not FSpectator) and FSeonPick.HasCard[LPos] and (not FSeonPick.Revealed[LPos]) and (FSeonPick.Winner < 0) then
     begin
       DrawLabel(RectF(LCX - 90, LCY - CS.Height / 2 - 26, LCX + 90, LCY - CS.Height / 2 - 2), '클릭!', $FFFFF176, 17);
     end;
@@ -2011,6 +1817,11 @@ var
   end;
 
 begin
+  // 첫 판 첫 프레임에 카드 PNG 디코드(~50장)가 몰려 생기는 히치 방지 — 딜 연출 시작 전에 전 카드 선로드.
+  // 이미 로드된 카드는 딕셔너리 히트라 재호출 비용이 없다
+  FImages.Preload(THwatuCatalog.Standard);
+  FImages.Preload(THwatuCatalog.Bonus);
+
   LOnDone := AOnDone;
   LFlies := TList<TDealFly>.Create;
   try
@@ -2084,8 +1895,10 @@ end;
 
 // 보너스 뽑기: 펼쳐진 뒷패에서 AStockIndex 카드를 집어 현재 차례 자리로 날리는 애니 시작
 procedure TGostopBoard.StartBonusPick(const AStockIndex: Integer);
+const
+  BONUS_PICK_MS = 267.0;   // 다른 카드 애니(놓기 240ms·먹기 260ms)와 비슷한 체감 속도
 begin
-  if (FGame = nil) or (FGame.Phase <> gpAwaitingBonusDraw) or FPickActive then
+  if (FGame = nil) or (FGame.Phase <> gpAwaitingBonusDraw) or Assigned(FPickAnim) then
   begin
     Exit;
   end;
@@ -2121,39 +1934,22 @@ begin
     FPickTo := PointF((LArea.Left + LArea.Right) / 2, (LArea.Top + LArea.Bottom) / 2);
   end;
 
-  FPickT := 0;
-  FPickActive := True;
+  FPickAnim := TProgressAnimation.Create(BONUS_PICK_MS);
+  FPickAnim.OnDone :=
+    procedure
+    begin
+      FPickAnim := nil;
+      if FEngine = nil then
+      begin
+        Exit;
+      end;
+
+      FEngine.ResolveBonusDraw(FPickIndex);
+      TGostopAudio.Instance.Play('card_capture');
+      AfterAction;   // 보너스를 집었으면 대기 유지 → 사람은 재선택, AI는 타이머로 재선택
+    end;
   TGostopAudio.Instance.Play('card_flip');
-  FPickTimer.Enabled := True;
-  Repaint;
-end;
-
-procedure TGostopBoard.PickTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if (not FPickActive) or (FEngine = nil) then
-  begin
-    FPickTimer.Enabled := False;
-    FPickActive := False;
-    Exit;
-  end;
-
-  // 다른 카드 애니(놓기 240ms·먹기 260ms)와 비슷한 체감 속도로(기존 0.1은 160ms로 유독 빨랐음)
-  FPickT := FPickT + 0.06 * FGameSpeed;
-  if FPickT >= 1 then
-  begin
-    FPickTimer.Enabled := False;
-    FPickActive := False;
-    FEngine.ResolveBonusDraw(FPickIndex);
-    TGostopAudio.Instance.Play('card_capture');
-    AfterAction;   // 보너스를 집었으면 대기 유지 → 사람은 재선택, AI는 타이머로 재선택
-    Exit;
-  end;
-
+  FAnimMgr.Add(FPickAnim);
   Repaint;
 end;
 
@@ -2181,8 +1977,13 @@ begin
   LModel.AvatarName := SeatDisplayName(LCurPos);
   LModel.CardCount := LCount;
   LModel.HoverIndex := FHoverBonus;
-  LModel.Flying := FPickActive;
-  LModel.FlyT := FPickT;
+  LModel.Flying := Assigned(FPickAnim);
+  LModel.FlyT := 0;
+  if Assigned(FPickAnim) then
+  begin
+    LModel.FlyT := FPickAnim.Progress;
+  end;
+
   LModel.FlyIndex := FPickIndex;
   LModel.FlyFrom := FPickFrom;
   LModel.FlyTo := FPickTo;
@@ -2199,10 +2000,10 @@ begin
   var LDeck := TDeck.Create(CfgDeckOptions);
   LDeck.ShuffleSecure;
   RequestGiri(LDeck,
-    procedure
+    procedure(ADeck: TDeck)
     begin
-      FTable4 := TDealer.Deal(FGiriDeck, TDealConfig.Custom(4, 7, 6));
-      FreeAndNil(FGiriDeck);
+      FTable4 := TDealer.Deal(ADeck, TDealConfig.Custom(4, 7, 6));
+      ADeck.Free;   // 기리가 넘긴 덱 — 해제 책임도 함께 넘어온다
       StartNegotiationDeal;
     end);
 end;
@@ -2230,7 +2031,7 @@ begin
           var LP2Give := False;
           if IsHumanSeat(1) then
           begin
-            if not FGaveUpLast[spBottom] then
+            if not FLedger.GaveUpLast[spBottom] then
             begin
               BeginNegotiationPrompt;   // 사람이 직접 참가·포기 선택
               Exit;
@@ -2260,7 +2061,7 @@ begin
           var LP3Give := False;
           if IsHumanSeat(2) then
           begin
-            if not FGaveUpLast[spBottom] then
+            if not FLedger.GaveUpLast[spBottom] then
             begin
               BeginNegotiationPrompt;
               Exit;
@@ -2378,49 +2179,12 @@ begin
   Result := (not FSpectator) and (FHumanLogical = ALogical);
 end;
 
-const
-  // 이 손패 점수(TDealer.HandQuality) 미만이면 AI가 포기한다.
-  // 공개된 바닥 1장 기준 4인 딜 20만 회 실측 — 자리당 8.4% · 판당 16.2%가 포기(docs/balance.md 참조).
-  AI_GIVE_UP_QUALITY = 7.0;
-  // 게임 레벨이 낮을수록 판단이 흐려지는 폭(Lv0에서 ±이 값, Lv100에서 오차 없음).
-  // 점수 분포의 사분위 범위가 2.9(p25 8.40 ~ p75 11.30)라, 이보다 큰 노이즈를 주면
-  // 낮은 레벨의 판단이 사실상 무작위가 된다. 흔들리되 지배당하지 않는 선으로 잡는다.
-  AI_GIVE_UP_NOISE = 3.0;
-
-// 4인 협상에서 AI(P2/P3)가 포기할지 결정한다. 손패 점수가 기준 미만이면 포기하되,
-// 게임 레벨이 낮으면 판단에 오차가 섞여 가끔 오판한다.
+// 4인 협상에서 AI(P2/P3)가 포기할지 — 판단 본문은 TFourPlayer.AiGiveUp(엔진 순수 판단, 임계값·노이즈
+// 상수 포함)로 이관. 여기서는 보드 상태(좌석 난이도·연사)를 값으로 넘긴다. 벤치마크에서도 재사용 가능.
 function TGostopBoard.AiGiveUp(const ALogicalSeat: Integer): Boolean;
 begin
-  if FTable4 = nil then
-  begin
-    Exit(False);
-  end;
-
-  // 연사: 직전 판에 포기한 자리는 이번 판엔 포기할 수 없다(강제 참가)
   var LPos := SeatPosOfLogical(ALogicalSeat);
-  if FGaveUpLast[LPos] then
-  begin
-    Exit(False);
-  end;
-
-  // 협상 시점에 공개된 바닥은 맨 앞 1장뿐이다 — 나머지 5장은 엎어 둔다(DrawNegotiation과 동일).
-  // 바닥 매칭이 HandQuality에서 가중치가 가장 큰 항목이라, 애초에 그 계산을 막으려고 5장을 감추는
-  // 것이다. 전체 바닥을 넘기면 사람이 못 보는 패로 판단하는 치팅이 된다.
-  var LOpenFloor := TList<THwatuCard>.Create;
-  try
-    if FTable4.Floor.Count > 0 then
-    begin
-      LOpenFloor.Add(FTable4.Floor[0]);
-    end;
-
-    var LQuality := TDealer.HandQuality(FTable4.Hand(ALogicalSeat), LOpenFloor);
-    var LNoise := (100 - EnsureRange(FSeatSkill[LPos], 0, 100)) / 100 * AI_GIVE_UP_NOISE;
-    LQuality := LQuality + (Random * 2 - 1) * LNoise;
-
-    Result := LQuality < AI_GIVE_UP_QUALITY;
-  finally
-    LOpenFloor.Free;
-  end;
+  Result := TFourPlayer.AiGiveUp(FTable4, ALogicalSeat, FSeatSkill[LPos], FLedger.GaveUpLast[LPos]);
 end;
 
 procedure TGostopBoard.ResolveNegotiation(const AP2Give, AP3Give, AP4Sell: Boolean);
@@ -2436,7 +2200,7 @@ begin
   // 선(0)과 말번(3)은 포기 개념이 없으므로 항상 False로 덮여 연사 상태가 풀린다.
   for var L := 0 to 3 do
   begin
-    FGaveUpLast[SeatPosOfLogical(L)] := ((L = 1) and AP2Give) or ((L = 2) and AP3Give);
+    FLedger.GaveUpLast[SeatPosOfLogical(L)] := ((L = 1) and AP2Give) or ((L = 2) and AP3Give);
   end;
 
   var LRound := TFourPlayer.Resolve(FTable4, AP2Give, AP3Give, AP4Sell, GWANG_UNIT_PRICE, CfgScore);
@@ -2454,8 +2218,8 @@ begin
     begin
       var LPayerPos := TSeatPos((Ord(FNextStartPos) + FGwang.PayerSeats[LP]) mod 4);
       var LAmount := FGwang.ValuePerPayer * FConfig.MoneyPerPoint;
-      FMoney[LPayerPos] := FMoney[LPayerPos] - LAmount;
-      FMoney[LSellerPos] := FMoney[LSellerPos] + LAmount;
+      FLedger.Money[LPayerPos] := FLedger.Money[LPayerPos] - LAmount;
+      FLedger.Money[LSellerPos] := FLedger.Money[LSellerPos] + LAmount;
     end;
   end;
 
@@ -2486,8 +2250,8 @@ begin
 
   FreeAndNil(FTable4);
 
-  FFoldPendingCount := LFoldCount;
-  FFoldPendingPos := SeatPosOfLogical(LRound.SitOutSeat);
+  FFold.PendingCount := LFoldCount;
+  FFold.PendingPos := SeatPosOfLogical(LRound.SitOutSeat);
 
   if FGwang.Sold then
   begin
@@ -2504,7 +2268,7 @@ end;
 // 빠지는 자리의 손패를 뒷패로 합치는 연출을 보여준 뒤 플레이를 시작한다.
 procedure TGostopBoard.FoldSitOutThenPlay;
 begin
-  BeginSitOutFold(FFoldPendingPos, FFoldPendingCount, FGwang.Sold,
+  BeginSitOutFold(FFold.PendingPos, FFold.PendingCount, FGwang.Sold,
     procedure
     begin
       StartPlay;
@@ -2556,12 +2320,9 @@ begin
   FoldSitOutThenPlay;   // 판 광 패 발표가 끝났으니 그 자리 손패를 뒷패로 합치는 연출
 end;
 
-const
-  FOLD_DURATION_MS = 750.0;   // 손패가 뒷패로 합쳐지는 데 걸리는 시간
-  FOLD_STAGGER = 0.65;        // 카드 간 출발 시차(0=동시, 1=완전 순차)
-
 // 4인에서 빠지는 자리(광을 팔았거나 죽은 자리)의 손패가 뒷패로 합쳐지는 연출을 시작한다.
 // 카드 실물은 이미 BuildGame이 뒷패로 옮긴 뒤이므로, 이건 그 사실을 눈으로 보여주는 연출이다.
+// 진행·카드 렌더는 TSitOutFoldAnimation(매니저)이 맡는다.
 procedure TGostopBoard.BeginSitOutFold(const APos: TSeatPos; const ACount: Integer;
   const ASold: Boolean; const AOnDone: TProc);
 begin
@@ -2575,11 +2336,12 @@ begin
     Exit;
   end;
 
-  FFoldPos := APos;
-  FFoldSold := ASold;
-  FFoldOnDone := AOnDone;
-  SetLength(FFoldFrom, ACount);
-  SetLength(FFoldAngle, ACount);
+  FFold.Pos := APos;
+  FFold.Sold := ASold;
+  var LFrom: TArray<TPointF>;
+  var LAngles: TArray<Single>;
+  SetLength(LFrom, ACount);
+  SetLength(LAngles, ACount);
 
   // 출발점은 딜 애니메이션이 손패를 쌓아둔 곳(아바타 아래)과 같은 자리 — 화면에서 이어져 보이게 한다
   var LAvatar := SeatAvatarRect(APos);
@@ -2597,40 +2359,22 @@ begin
 
   for var I := 0 to ACount - 1 do
   begin
-    FFoldFrom[I] := PointF((LAvatar.Left + LAvatar.Right) / 2 + (Random - 0.5) * LAvatar.Width * 0.6,
+    LFrom[I] := PointF((LAvatar.Left + LAvatar.Right) / 2 + (Random - 0.5) * LAvatar.Width * 0.6,
       LAvatar.Bottom + 16 + (Random - 0.5) * 12.0);
-    FFoldAngle[I] := LBaseAngle + (Random - 0.5) * 50;
+    LAngles[I] := LBaseAngle + (Random - 0.5) * 50;
   end;
 
-  FFoldT := 0;
-  FFoldTimer.Enabled := False;
-  FFoldTimer.Enabled := True;
-  Repaint;
-end;
-
-procedure TGostopBoard.FoldTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  FFoldT := FFoldT + (FFoldTimer.Interval / FOLD_DURATION_MS) * FGameSpeed;
-  if FFoldT >= 1 then
-  begin
-    FFoldT := 1;
-    FFoldTimer.Enabled := False;
-
-    var LDone := FFoldOnDone;
-    FFoldOnDone := nil;
-    if Assigned(LDone) then
+  FFoldAnim := TSitOutFoldAnimation.Create(Self, LFrom, LAngles);
+  FFoldAnim.OnDone :=
+    procedure
     begin
-      LDone();
+      FFoldAnim := nil;
+      if Assigned(AOnDone) then
+      begin
+        AOnDone();
+      end;
     end;
-
-    Exit;   // 콜백이 다음 단계로 넘어갔으므로 여기서 Repaint하지 않는다
-  end;
-
+  FAnimMgr.Add(FFoldAnim);
   Repaint;
 end;
 
@@ -2646,36 +2390,17 @@ begin
   DrawCenter(CenterRegion);
   DrawPanels;
 
-  var CS := CardSize;
-  var LC := CenterRegion;
-  var LTo := PointF(LC.Right - 40, (LC.Top + LC.Bottom) / 2);   // 뒷패 위치(StartTurnAnimation과 동일 기준)
-
-  for var I := 0 to High(FFoldFrom) do
+  // 날아가는 손패들은 애니가 그린다(진행·카드별 시차·감속 계산 포함)
+  if Assigned(FFoldAnim) then
   begin
-    // 카드마다 시차를 두고 출발해 한 장씩 빨려들어가는 느낌
-    var LSpan := 1 + FOLD_STAGGER;
-    var LStart := (I / Max(Length(FFoldFrom), 1)) * FOLD_STAGGER;
-    var LP := EnsureRange((FFoldT * LSpan - LStart), 0, 1);
-    if LP <= 0 then
-    begin
-      LP := 0;
-    end;
-
-    // 감속(ease-out) — 뒷패에 닿을 때 부드럽게 멎는다
-    var LE := 1 - Sqr(1 - LP);
-
-    var LX := FFoldFrom[I].X + (LTo.X - FFoldFrom[I].X) * LE;
-    var LY := FFoldFrom[I].Y + (LTo.Y - FFoldFrom[I].Y) * LE;
-    var LScale := 0.45 + (1.0 - 0.45) * LE;     // 쌓여 있던 작은 크기 → 뒷패 크기
-    var LAngle := FFoldAngle[I] * (1 - LE);     // 흐트러진 각도 → 반듯하게
-
-    DrawCardRotated(LX, LY, CS.Width * LScale, CS.Height * LScale, LAngle, '', True);
+    FFoldAnim.DrawCards;
   end;
 
   // 무슨 일이 일어나는지 한 줄로 알려준다
-  var LLabel := SeatLabel(Ord(FFoldPos));
+  var LC := CenterRegion;
+  var LLabel := SeatLabel(Ord(FFold.Pos));
   var LText := Format('%s 포기 — 손패가 뒷패로', [LLabel]);
-  if FFoldSold then
+  if FFold.Sold then
   begin
     LText := Format('%s 광 팔고 빠짐 — 손패가 뒷패로', [LLabel]);
   end;
@@ -2822,19 +2547,21 @@ function TGostopBoard.CanSaveGame: Boolean;
 begin
   Result := Assigned(FGame) and Assigned(FEngine)
     and (FGame.Phase in [gpPlaying, gpAwaitingGoStop, gpAwaitingBonusDraw])
-    and (not FGiriPhase) and (not FSeonPicking) and (not FDealing) and (not FShuffling)
+    and (not FGiriRite.Active) and (not FSeonPick.Active) and (not FDealing) and (not FShuffling)
     and (not FNegotiating) and (not FGwangShow) and (not FAvatarPicking)
-    and (not FShodangPending) and (not FChoosing) and (not FFlipChoosing);
+    and (not FShodang.Pending) and (not FChoice.FloorActive) and (not FChoice.FlipActive);
 end;
 
 // 현재 매치+게임 상태를 파일로 저장한다(AfterAction에서 안전할 때마다 자동 호출).
+// 매치(좌석)·쇼당 필드는 보드 소유라 여기서 채우고, 게임 상태 부분은 TSaveMapper 가 변환한다.
 procedure TGostopBoard.SaveCurrentGame;
 begin
-  var LData: TSaveData;
+  // Default 초기화 필수 — MatchOnly 등 비관리 필드가 스택 쓰레기값으로 저장되는 것을 막는다
+  var LData := Default(TSaveData);
   LData.PlayerCount := FPlayerCount;
   LData.Spectator := FSpectator;
   LData.NextStartPos := Ord(FNextStartPos);
-  LData.Stakes := FStakes;
+  LData.Stakes := FLedger.Stakes;
   LData.SitOutSeat := FSitOutSeat;
   LData.SeatMap := Copy(FSeatMap);
 
@@ -2849,69 +2576,18 @@ begin
     var LPos := TSeatPos(S);
     LData.Seats[S].Avatar := FSeatAvatar[LPos];
     LData.Seats[S].Skill := FSeatSkill[LPos];
-    LData.Seats[S].Money := FMoney[LPos];
-    LData.Seats[S].Wins := FWins[LPos];
-    LData.Seats[S].Losses := FLosses[LPos];
-    LData.Seats[S].GaveUpLast := FGaveUpLast[LPos];
+    LData.Seats[S].Money := FLedger.Money[LPos];
+    LData.Seats[S].Wins := FLedger.Wins[LPos];
+    LData.Seats[S].Losses := FLedger.Losses[LPos];
+    LData.Seats[S].GaveUpLast := FLedger.GaveUpLast[LPos];
   end;
 
-  LData.Current := FGame.Current;
-  LData.Phase := Ord(FGame.Phase);
-  LData.Winner := FGame.Winner;
-  LData.PlayCount := FGame.PlayCount;
-  LData.ThreeBbeok := FGame.ThreeBbeok;
+  TSaveMapper.GameToData(FGame, LData);
 
-  LData.BbeokCreator := nil;
-  for var LPair in FGame.BbeokCreator do
-  begin
-    var LEntry: TSaveBbeok;
-    LEntry.Month := LPair.Key;
-    LEntry.Creator := LPair.Value;
-    LData.BbeokCreator := LData.BbeokCreator + [LEntry];
-  end;
-
-  SetLength(LData.Players, FGame.PlayerCount);
-  for var I := 0 to FGame.PlayerCount - 1 do
-  begin
-    var LP := FGame.Player(I);
-    LData.Players[I].NameStr := LP.Name;
-    LData.Players[I].GoCount := LP.GoCount;
-    LData.Players[I].LastGoScore := LP.LastGoScore;
-    LData.Players[I].ShakeCount := LP.ShakeCount;
-    LData.Players[I].CardDebt := LP.CardDebt;
-    LData.Players[I].PendingShakeMonth := LP.PendingShakeMonth;
-    LData.Players[I].BbeokCount := LP.BbeokCount;
-    LData.Players[I].ReverseGo := LP.ReverseGo;
-
-    SetLength(LData.Players[I].Hand, LP.Hand.Count);
-    for var J := 0 to LP.Hand.Count - 1 do
-    begin
-      LData.Players[I].Hand[J] := CardToSave(LP.Hand[J]);
-    end;
-
-    SetLength(LData.Players[I].Captured, LP.Captured.Count);
-    for var J := 0 to LP.Captured.Count - 1 do
-    begin
-      LData.Players[I].Captured[J] := CardToSave(LP.Captured[J]);
-    end;
-  end;
-
-  SetLength(LData.Floor, FGame.Floor.Count);
-  for var J := 0 to FGame.Floor.Count - 1 do
-  begin
-    LData.Floor[J] := CardToSave(FGame.Floor[J]);
-  end;
-
-  SetLength(LData.Stock, FGame.Stock.Count);
-  for var J := 0 to FGame.Stock.Count - 1 do
-  begin
-    LData.Stock[J] := CardToSave(FGame.Stock[J]);
-  end;
-
-  LData.ShodangActive := FShodangActive;
-  LData.ShodangCaller := FShodangCaller;
-  LData.ShodangAccepter := FShodangAccepter;
-  LData.ShodangDecliner := FShodangDecliner;
+  LData.ShodangActive := FShodang.Active;
+  LData.ShodangCaller := FShodang.Caller;
+  LData.ShodangAccepter := FShodang.Accepter;
+  LData.ShodangDecliner := FShodang.Decliner;
 
   TGostopSaveGame.Save(LData);
 end;
@@ -2921,7 +2597,7 @@ end;
 // 사람이 오링됐거나 관전 모드면 이어갈 매치가 아니므로 저장하지 않는다.
 procedure TGostopBoard.SaveMatchSnapshot;
 begin
-  if FSpectator or (FMoney[spBottom] <= 0) then
+  if FSpectator or (FLedger.IsBroke(spBottom)) then
   begin
     TGostopSaveGame.Delete;
     Exit;
@@ -2933,7 +2609,7 @@ begin
   LData.PlayerCount := FPlayerCount;
   LData.Spectator := FSpectator;
   LData.NextStartPos := Ord(FNextStartPos);
-  LData.Stakes := FStakes;
+  LData.Stakes := FLedger.Stakes;
   LData.SitOutSeat := -1;   // 다음 판 협상에서 새로 정해진다
   LData.SeatMap := nil;
 
@@ -2948,10 +2624,10 @@ begin
     var LPos := TSeatPos(S);
     LData.Seats[S].Avatar := FSeatAvatar[LPos];
     LData.Seats[S].Skill := FSeatSkill[LPos];
-    LData.Seats[S].Money := FMoney[LPos];
-    LData.Seats[S].Wins := FWins[LPos];
-    LData.Seats[S].Losses := FLosses[LPos];
-    LData.Seats[S].GaveUpLast := FGaveUpLast[LPos];
+    LData.Seats[S].Money := FLedger.Money[LPos];
+    LData.Seats[S].Wins := FLedger.Wins[LPos];
+    LData.Seats[S].Losses := FLedger.Losses[LPos];
+    LData.Seats[S].GaveUpLast := FLedger.GaveUpLast[LPos];
   end;
 
   TGostopSaveGame.Save(LData);
@@ -2968,107 +2644,66 @@ begin
   end;
 
   ClearGame;
+  try
+    FPlayerCount := LData.PlayerCount;
+    FSpectator := LData.Spectator;
+    FNextStartPos := TSeatPos(EnsureRange(LData.NextStartPos, 0, 3));
+    FLedger.Stakes := Max(1, LData.Stakes);
+    FSitOutSeat := LData.SitOutSeat;
+    FSeatMap := Copy(LData.SeatMap);
 
-  FPlayerCount := LData.PlayerCount;
-  FSpectator := LData.Spectator;
-  FNextStartPos := TSeatPos(EnsureRange(LData.NextStartPos, 0, 3));
-  FStakes := Max(1, LData.Stakes);
-  FSitOutSeat := LData.SitOutSeat;
-  FSeatMap := Copy(LData.SeatMap);
-
-  for var S := 0 to Min(3, High(LData.RowPos)) do
-  begin
-    FRowPos[S] := TSeatPos(EnsureRange(LData.RowPos[S], 0, 3));
-  end;
-
-  // 새게임/설정 화면을 거치지 않고 타이틀에서 곧바로 이어하기로 들어오면 FRoster.Pool이
-  // 아직 비어 있어(nil) 캐릭터 이미지 대신 절차 생성 폴백 얼굴이 그려진다 — 미리 로드해 둔다.
-  LoadAvatarPool;
-
-  for var S := 0 to 3 do
-  begin
-    var LPos := TSeatPos(S);
-    FSeatAvatar[LPos] := LData.Seats[S].Avatar;
-    FSeatSkill[LPos] := LData.Seats[S].Skill;
-    FMoney[LPos] := LData.Seats[S].Money;
-    FWins[LPos] := LData.Seats[S].Wins;
-    FLosses[LPos] := LData.Seats[S].Losses;
-    FGaveUpLast[LPos] := LData.Seats[S].GaveUpLast;
-  end;
-
-  // 매치 정보만 있는 스냅샷(직전 판이 끝난 상태) — 복원할 게임이 없으므로 곧바로 다음 판을 시작한다.
-  // 선은 저장된 FNextStartPos(직전 승자)를 그대로 쓴다.
-  if LData.MatchOnly then
-  begin
-    // AI 난이도는 사람이 아닌 자리에서 읽는다(사람 자리는 AI 레벨과 무관)
-    FAiSkill := FSeatSkill[spTop];
-    if FAiSkill <= 0 then
+    for var S := 0 to Min(3, High(LData.RowPos)) do
     begin
-      FAiSkill := FConfig.AiSkill;
+      FRowPos[S] := TSeatPos(EnsureRange(LData.RowPos[S], 0, 3));
     end;
 
-    BeginSeatReplacement(FNextStartPos);   // 오링된 AI 자리는 새 캐릭터로 교체 후 다음 판
-    Exit(True);
-  end;
+    // 새게임/설정 화면을 거치지 않고 타이틀에서 곧바로 이어하기로 들어오면 FRoster.Pool이
+    // 아직 비어 있어(nil) 캐릭터 이미지 대신 절차 생성 폴백 얼굴이 그려진다 — 미리 로드해 둔다.
+    LoadAvatarPool;
 
-  var LNames: TArray<string>;
-  SetLength(LNames, Length(LData.Players));
-  for var I := 0 to High(LData.Players) do
-  begin
-    LNames[I] := LData.Players[I].NameStr;
-  end;
-
-  FGame := TGameState.Create(LNames);
-  FGame.Current := LData.Current;
-  FGame.Phase := TGamePhase(EnsureRange(LData.Phase, 0, Ord(gpFinished)));
-  FGame.Winner := LData.Winner;
-  FGame.PlayCount := LData.PlayCount;
-  FGame.ThreeBbeok := LData.ThreeBbeok;
-
-  for var LB in LData.BbeokCreator do
-  begin
-    FGame.BbeokCreator.AddOrSetValue(LB.Month, LB.Creator);
-  end;
-
-  for var I := 0 to High(LData.Players) do
-  begin
-    var LP := FGame.Player(I);
-    LP.GoCount := LData.Players[I].GoCount;
-    LP.LastGoScore := LData.Players[I].LastGoScore;
-    LP.ShakeCount := LData.Players[I].ShakeCount;
-    LP.CardDebt := LData.Players[I].CardDebt;
-    LP.PendingShakeMonth := LData.Players[I].PendingShakeMonth;
-    LP.BbeokCount := LData.Players[I].BbeokCount;
-    LP.ReverseGo := LData.Players[I].ReverseGo;
-
-    for var LC in LData.Players[I].Hand do
+    for var S := 0 to 3 do
     begin
-      LP.Hand.Add(CardFromSave(LC));
+      var LPos := TSeatPos(S);
+      FSeatAvatar[LPos] := LData.Seats[S].Avatar;
+      FSeatSkill[LPos] := LData.Seats[S].Skill;
+      FLedger.Money[LPos] := LData.Seats[S].Money;
+      FLedger.Wins[LPos] := LData.Seats[S].Wins;
+      FLedger.Losses[LPos] := LData.Seats[S].Losses;
+      FLedger.GaveUpLast[LPos] := LData.Seats[S].GaveUpLast;
     end;
 
-    for var LC in LData.Players[I].Captured do
+    // 매치 정보만 있는 스냅샷(직전 판이 끝난 상태) — 복원할 게임이 없으므로 곧바로 다음 판을 시작한다.
+    // 선은 저장된 FNextStartPos(직전 승자)를 그대로 쓴다.
+    if LData.MatchOnly then
     begin
-      LP.Captured.Add(CardFromSave(LC));
+      // AI 난이도는 사람이 아닌 자리에서 읽는다(사람 자리는 AI 레벨과 무관)
+      FAiSkill := FSeatSkill[spTop];
+      if FAiSkill <= 0 then
+      begin
+        FAiSkill := FConfig.AiSkill;
+      end;
+
+      BeginSeatReplacement(FNextStartPos);   // 오링된 AI 자리는 새 캐릭터로 교체 후 다음 판
+      Exit(True);
     end;
+
+    // 게임 상태 부분(플레이어·바닥·뒷패·뻑)은 매퍼가 통째로 복원한다(실패 시 EHwatuError → 아래 except)
+    FGame := TSaveMapper.CreateGame(LData);
+
+    FShodang.Active := LData.ShodangActive;
+    FShodang.Caller := LData.ShodangCaller;
+    FShodang.Accepter := LData.ShodangAccepter;
+    FShodang.Decliner := LData.ShodangDecliner;
+
+    SetupAgentsAndEngine(False);
+    Result := True;
+  except
+    // 손상되거나 값이 어긋난 저장 파일(잘못된 카드 ID 등 → EHwatuError) — 반쯤 복원된 상태
+    // (FGame 있음·FEngine nil)를 그대로 두면 다음 클릭에서 nil 역참조로 이어지므로, 상태를
+    // 통째로 정리하고 문제의 저장 파일도 삭제한다. 호출부가 False 를 받아 안내 문구를 띄운다
+    ClearGame(True);
+    Result := False;
   end;
-
-  for var LC in LData.Floor do
-  begin
-    FGame.Floor.Add(CardFromSave(LC));
-  end;
-
-  for var LC in LData.Stock do
-  begin
-    FGame.Stock.Add(CardFromSave(LC));
-  end;
-
-  FShodangActive := LData.ShodangActive;
-  FShodangCaller := LData.ShodangCaller;
-  FShodangAccepter := LData.ShodangAccepter;
-  FShodangDecliner := LData.ShodangDecliner;
-
-  SetupAgentsAndEngine(False);
-  Result := True;
 end;
 
 // 저장 파일(중단된 대국)이 없어도 '이어하기'를 쓸 수 있는가: 직전에 끝낸 매치 설정이 아직
@@ -3077,7 +2712,7 @@ end;
 // 직전과 같은 게임모드(인원수·AI 난이도 등)로, 머니·전적을 유지한 채 바로 다음 판을 시작한다.
 function TGostopBoard.CanResumeMatch: Boolean;
 begin
-  Result := (FGame = nil) and (not FSpectator) and (FSeatAvatar[spBottom] >= 0) and (FMoney[spBottom] > 0);
+  Result := (FGame = nil) and (not FSpectator) and (FSeatAvatar[spBottom] >= 0) and (FLedger.Money[spBottom] > 0);
 end;
 
 // 정산 계산은 Gostop.Board.Settlement.TGostopSettlement.Build(순수 함수)에 위임하고,
@@ -3087,22 +2722,22 @@ begin
   var LInput: TSettlementInput;
   LInput.PlayerCount := FPlayerCount;
   LInput.MoneyPerPoint := FConfig.MoneyPerPoint;
-  LInput.Stakes := FStakes;
+  LInput.Stakes := FLedger.Stakes;
   LInput.NextStartPos := Ord(FNextStartPos);
   LInput.SeatMap := FSeatMap;
   LInput.SitOutSeat := FSitOutSeat;
   LInput.Spectator := FSpectator;
-  LInput.ShodangActive := FShodangActive;
-  LInput.ShodangCaller := FShodangCaller;
-  LInput.ShodangAccepter := FShodangAccepter;
-  LInput.ShodangDecliner := FShodangDecliner;
+  LInput.ShodangActive := FShodang.Active;
+  LInput.ShodangCaller := FShodang.Caller;
+  LInput.ShodangAccepter := FShodang.Accepter;
+  LInput.ShodangDecliner := FShodang.Decliner;
 
   SetLength(LInput.SeatAvatar, 4);
   SetLength(LInput.MoneyBefore, 4);
   for var S := 0 to 3 do
   begin
     LInput.SeatAvatar[S] := FSeatAvatar[TSeatPos(S)];
-    LInput.MoneyBefore[S] := FMoney[TSeatPos(S)];
+    LInput.MoneyBefore[S] := FLedger.Money[TSeatPos(S)];
   end;
 
   LInput.ActiveOpponentSeats := nil;
@@ -3124,7 +2759,7 @@ begin
 
   for var S := 0 to 3 do
   begin
-    FMoney[TSeatPos(S)] := LOut.MoneyAfter[S];
+    FLedger.Money[TSeatPos(S)] := LOut.MoneyAfter[S];
   end;
 
   if LOut.NewlyBrokeCount > 0 then
@@ -3135,12 +2770,12 @@ begin
 
   if LOut.WinnerSeat >= 0 then
   begin
-    Inc(FWins[TSeatPos(LOut.WinnerSeat)]);
+    Inc(FLedger.Wins[TSeatPos(LOut.WinnerSeat)]);
     for var LSeat in LOut.ParticipantSeats do
     begin
       if LSeat <> LOut.WinnerSeat then
       begin
-        Inc(FLosses[TSeatPos(LSeat)]);
+        Inc(FLedger.Losses[TSeatPos(LSeat)]);
       end;
     end;
   end;
@@ -3148,15 +2783,14 @@ begin
   FResultRows := LOut.ResultRows;
   FResultTitle := LOut.ResultTitle;
   FStatus := LOut.StatusText;
-  FStakes := LOut.NewStakes;
+  FLedger.Stakes := LOut.NewStakes;
 end;
 
 // 화면에 아직 진행 중인 연출이 있는가(정산창은 이게 다 끝난 뒤에 띄운다).
 // 말풍선은 아바타 옆에 뜨고 정산창을 가리지 않으므로 여기서 세지 않는다.
 function TGostopBoard.PresentationBusy: Boolean;
 begin
-  Result := (FEffectText <> '') or FEffectGap or (Length(FEffectQueue) > 0) or
-    (Assigned(FEffectTimer) and FEffectTimer.Enabled) or (FShakeAnim <> nil) or FGukjinMoveActive or (FNagariAnim <> nil);
+  Result := FEffect.Busy or (FShakeAnim <> nil) or Assigned(FGukjinAnim) or (FNagariAnim <> nil);
 end;
 
 // 판이 끝났을 때의 정산창 진입. 연출이 남아 있으면 미루고, 그 연출이 끝나는 시점
@@ -3180,7 +2814,7 @@ begin
   begin
     FGukjinMoveDone := True;
     BeginGukjinMove;
-    if FGukjinMoveActive then
+    if Assigned(FGukjinAnim) then
     begin
       Exit;
     end;
@@ -3202,12 +2836,19 @@ begin
   SaveMatchSnapshot;
 
   // 정산창 머니 카운트 애니메이션 준비: 1초 대기 후 시작(승자 차오름/패자 깎임이 동시에 시작·종료).
-  // 방치 시 자동진행 카운트다운·버튼 활성화는 이 애니메이션이 끝나야 MoneyCountTick에서 시작한다.
-  FMoneyCountDelay := 1.0;
-  FMoneyCountT := 0;
-  FMoneyTickAcc := MONEY_TICK_INTERVAL;   // 첫 동전 소리는 카운트 시작과 동시에
+  // 방치 시 자동진행 카운트다운·버튼 활성화는 애니 완료(OnDone)가 켠다.
   FGameOverReady := False;
-  FMoneyCountTimer.Enabled := True;
+  FMoneyAnim := TMoneyCountAnimation.Create(Self, 1.0);
+  FMoneyAnim.OnDone :=
+    procedure
+    begin
+      FMoneyAnim := nil;
+      FGameOverReady := True;
+
+      // 카운트다운은 벽시계 기준(클래스가 스톱워치·일시정지 보정 소유)
+      FCountdown.Start(GAME_OVER_COUNTDOWN_SECONDS);
+    end;
+  FAnimMgr.Add(FMoneyAnim);
 
   if FGame.Winner < 0 then
   begin
@@ -3348,7 +2989,7 @@ begin
   end;
 
   // AI 쇼당: 이 AI가 쇼당 상황이면 걸기 시도(3인). 대기/해결 후 흐름은 ResolveShodang이 잇는다
-  if (not FShodangActive) and (not FShodangPending) and (FPlayerCount = 3)
+  if (not FShodang.Active) and (not FShodang.Pending) and (FPlayerCount = 3)
     and (FGame.Phase = gpPlaying) and TShodang.Detect(FGame, FGame.Current).Callable then
   begin
     FAiTimer.Enabled := False;
@@ -3384,7 +3025,7 @@ end;
 
 procedure TGostopBoard.HumanGo;
 begin
-  if Assigned(FDisplay) or FDealing or FShuffling then
+  if Assigned(FTurnAnim) or FDealing or FShuffling then
   begin
     Exit;
   end;
@@ -3400,7 +3041,7 @@ end;
 
 procedure TGostopBoard.HumanStop;
 begin
-  if Assigned(FDisplay) or FDealing or FShuffling then
+  if Assigned(FTurnAnim) or FDealing or FShuffling then
   begin
     Exit;
   end;
@@ -3500,10 +3141,6 @@ begin
 end;
 
 {$REGION '국진 → 쌍피 이동 연출'}
-const
-  // 이동에 걸리는 시간(ms). 카드 한 장이 무리를 옮겨가는 게 눈에 들어올 만큼은 길어야 한다.
-  GUKJIN_MOVE_MS = 620.0;
-
 // 국진 카드가 놓일 화면 위치. AGukjinAsPi 에 따라 열끗 자리 / 피 자리가 나온다.
 function TGostopBoard.GukjinSlotRect(const AGameIndex, APileIndex: Integer; const AGukjinAsPi: Boolean): TRectF;
 begin
@@ -3546,7 +3183,6 @@ end;
 // 국진은 덱에 한 장뿐이라 대상은 최대 한 명·한 장이다. 대상이 없으면 아무 일도 하지 않는다.
 procedure TGostopBoard.BeginGukjinMove;
 begin
-  FGukjinMoveActive := False;
   for var LP := Low(TSeatPos) to High(TSeatPos) do
   begin
     FGukjinAsPi[LP] := False;
@@ -3579,104 +3215,29 @@ begin
           Break;
         end;
 
-        FGukjinMoveSeat := PhysicalPos(I);
-        FGukjinMovePileIndex := K;
-        FGukjinMoveFrom := LFrom;
-        FGukjinMoveTo := LTo;
-        FGukjinMoveT := 0;
-        FGukjinMoveActive := True;
+        var LSeat := PhysicalPos(I);
+        FGukjinAnim := TGukjinMoveAnimation.Create(Self, LSeat, K, LFrom, LTo, LPile[K].AssetId);
+        FGukjinAnim.OnDone :=
+          procedure
+          begin
+            FGukjinAnim := nil;
+            // 연출이 끝나야 정산 다이얼로그가 뜬다(PresentationBusy 가 이 참조를 본다)
+            MaybeBeginGameOver;
+          end;
 
         // 이동 중에도 나머지 패는 이미 '국진이 빠진' 배치로 그린다 — 그래야 착지할 빈자리가 보인다
-        FGukjinAsPi[FGukjinMoveSeat] := True;
-        FGukjinMoveTimer.Enabled := True;
+        FGukjinAsPi[LSeat] := True;
+        FAnimMgr.Add(FGukjinAnim);
         QueueEffect('국진 → 쌍피');
         Break;
       end;
     end;
 
-    if FGukjinMoveActive then
+    if Assigned(FGukjinAnim) then
     begin
       Break;
     end;
   end;
-end;
-
-procedure TGostopBoard.GukjinMoveTick(Sender: TObject);
-begin
-  if not FGukjinMoveActive then
-  begin
-    FGukjinMoveTimer.Enabled := False;
-    Exit;
-  end;
-
-  FGukjinMoveT := FGukjinMoveT + FGukjinMoveTimer.Interval / GUKJIN_MOVE_MS * FGameSpeed;
-  if FGukjinMoveT >= 1 then
-  begin
-    FGukjinMoveT := 1;
-    FGukjinMoveActive := False;
-    FGukjinMoveTimer.Enabled := False;
-
-    // 연출이 끝나야 정산 다이얼로그가 뜬다(PresentationBusy 가 이 플래그를 본다)
-    MaybeBeginGameOver;
-  end;
-
-  Repaint;
-end;
-
-// 이동 중인 국진 한 장. 더미 쪽에서는 빠져 있고(ASkipPileIndex) 여기서만 그린다.
-procedure TGostopBoard.DrawGukjinMove;
-begin
-  if not FGukjinMoveActive then
-  begin
-    Exit;
-  end;
-
-  // ease-in-out — 출발·도착을 부드럽게
-  var LT := EnsureRange(FGukjinMoveT, 0, 1);
-  var LE := LT * LT * (3 - 2 * LT);
-
-  var LR := RectF(
-    FGukjinMoveFrom.Left + (FGukjinMoveTo.Left - FGukjinMoveFrom.Left) * LE,
-    FGukjinMoveFrom.Top + (FGukjinMoveTo.Top - FGukjinMoveFrom.Top) * LE,
-    FGukjinMoveFrom.Right + (FGukjinMoveTo.Right - FGukjinMoveFrom.Right) * LE,
-    FGukjinMoveFrom.Bottom + (FGukjinMoveTo.Bottom - FGukjinMoveFrom.Bottom) * LE);
-
-  // 가운데서 살짝 떠오르게 — 더미 위를 넘어가는 느낌
-  var LLift := Sin(LT * Pi) * LR.Height * 0.35;
-  LR.Offset(0, -LLift);
-
-  // 떠 있는 동안 조금 커지고 그림자를 깐다
-  var LPop := 1 + Sin(LT * Pi) * 0.12;
-  LR.Inflate(LR.Width * (LPop - 1) / 2, LR.Height * (LPop - 1) / 2);
-
-  var LShadow := LR;
-  LShadow.Offset(3, 4);
-  Canvas.FillRound(LShadow, 4, $55000000);
-
-  var LSeat := FGukjinMoveSeat;
-  var LAngle := 0.0;
-  if LSeat = spLeft then
-  begin
-    LAngle := 90;
-  end
-  else
-  if LSeat = spRight then
-  begin
-    LAngle := 270;
-  end;
-
-  var LCard := RState.Player(PlayerAtPos(LSeat)).Captured[FGukjinMovePileIndex];
-  if IsZero(LAngle) then
-  begin
-    DrawFront(LR, LCard.AssetId);
-  end
-  else
-  begin
-    // 좌/우 자리는 회전 부채라 회전시켜 그린다(rect 의 가로/세로가 뒤바뀐 상태)
-    DrawCardRotated(LR.CenterPoint.X, LR.CenterPoint.Y, LR.Height, LR.Width, LAngle, LCard.AssetId, False);
-  end;
-
-  Canvas.StrokeRound(LR, 4, $FFFFE082, 2);
 end;
 {$ENDREGION}
 
@@ -3814,16 +3375,16 @@ begin
 
   // 손패(앞면) — 오른쪽 영역 하단에 부채
   var LHandRegion := RectF(LCardsL, ARegion.Top, LCardsR + 6, ARegion.Bottom);
-  DrawHandList(RState.Player(FHumanIndex).Hand, LHandRegion, not Assigned(FDisplay));
+  DrawHandList(RState.Player(FHumanIndex).Hand, LHandRegion, not Assigned(FTurnAnim));
 
   // 먹은패 — 손패 위 촘촘 가로 부채. 배치값은 CapturedFanSpec 한 곳에서만 계산한다
   var LSpec := CapturedFanSpec(spBottom, True);
 
-  // 국진이 쌍피로 해석돼 이동 중이면, 이동하는 그 카드는 더미에서 빼고 DrawGukjinMove 가 그린다
+  // 국진이 쌍피로 해석돼 이동 중이면, 이동하는 그 카드는 더미에서 빼고 애니(DrawFlying)가 그린다
   var LSkip := -1;
-  if FGukjinMoveActive and (FGukjinMoveSeat = spBottom) then
+  if Assigned(FGukjinAnim) and (FGukjinAnim.Seat = spBottom) then
   begin
-    LSkip := FGukjinMovePileIndex;
+    LSkip := FGukjinAnim.PileIndex;
   end;
 
   DrawCapturedFan(RState.Player(FHumanIndex).Captured, LSpec.A, LSpec.B, LSpec.C, LSpec.Scale,
@@ -4061,7 +3622,7 @@ begin
   LModel.Volume := LAudio.Volume;
   LModel.MousePos := FMousePos;
   // 호버 판정용 입력 가능 상태(IsHot 과 동일 조건 — 애니 중이면 호버 끔)
-  LModel.InputEnabled := (not Assigned(FDisplay)) and (not FDealing) and (not FShuffling) and (not FReplacing);
+  LModel.InputEnabled := (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing);
 
   var LHit := TControlBarRender.Draw(Canvas, LModel);
   FCreditRect := LHit.Credit;
@@ -4324,16 +3885,7 @@ end;
 // 현재 인원수 기준 실제로 쓰이는 물리 좌석 목록(항상 위·아래, 3인+좌, 4인+우)
 function TGostopBoard.ActivePhysicalSeats: TArray<TSeatPos>;
 begin
-  Result := [spTop, spBottom];
-  if FPlayerCount >= 3 then
-  begin
-    Result := Result + [spLeft];
-  end;
-
-  if FPlayerCount >= 4 then
-  begin
-    Result := Result + [spRight];
-  end;
+  Result := TSeatMapping.ActiveSeats(FPlayerCount);
 end;
 
 // 오링 교체용 신규 아바타 하나를 고른다(사람·현재 착석 중인 모든 아바타 + 이번에 같이 교체되는 다른 좌석 회피)
@@ -4393,7 +3945,7 @@ begin
   LBroke := nil;
   for var LPos in ActivePhysicalSeats do
   begin
-    if (LPos <> spBottom) and (FMoney[LPos] <= 0) then
+    if (LPos <> spBottom) and (FLedger.Money[LPos] <= 0) then
     begin
       LBroke := LBroke + [LPos];
       if Length(LBroke) >= 2 then
@@ -4444,10 +3996,10 @@ begin
         var LPos := LBroke[I];
         FSeatAvatar[LPos] := LNewAvatars[I];
         FSeatSkill[LPos] := FConfig.AiSkill;   // 휴먼 제외 전원 동일 게임 레벨 유지
-        FMoney[LPos] := FConfig.SeedMoney;
-        FWins[LPos] := 0;
-        FLosses[LPos] := 0;
-        FGaveUpLast[LPos] := False;
+        FLedger.Money[LPos] := FConfig.SeedMoney;
+        FLedger.Wins[LPos] := 0;
+        FLedger.Losses[LPos] := 0;
+        FLedger.GaveUpLast[LPos] := False;
       end;
 
       FReplacing := False;
@@ -4468,13 +4020,12 @@ begin
   for var R := 0 to 3 do
   begin
     FSetupAvatar[R] := -1;
-    FSlotDisp[R] := -1;
-    FSlotRemain[R] := 0;
   end;
 
+  FSlot.Clear;
   FMatchSetupOpen := True;
   ShowMatchSetupDialog;
-  StartSlotSpin;
+  FSlot.Spin;
 end;
 
 // 대전 설정 다이얼로그를 띄운다(최초 1회 생성). 표시 행·관전 상태는 라이브 접근자로, 버튼은 콜백으로.
@@ -4503,7 +4054,7 @@ begin
   LModel.OnSpin :=
     procedure
     begin
-      StartSlotSpin;
+      FSlot.Spin;
       Repaint;
     end;
   LModel.OnWatch :=
@@ -4521,7 +4072,7 @@ begin
     procedure
     begin
       FMatchSetupDlg.Visible := False;
-      FSlotTimer.Enabled := False;
+      FSlot.Stop;
       FMatchSetupOpen := False;
       Repaint;
     end;
@@ -4533,7 +4084,7 @@ end;
 function TGostopBoard.MatchRowInfo(const ARow: Integer): TMatchRowInfo;
 begin
   Result.IsHuman := ARow = FSetupHumanRow;
-  var LAvIdx := FSlotDisp[ARow];
+  var LAvIdx := FSlot.Disp[ARow];
   if Result.IsHuman then
   begin
     LAvIdx := FHumanAvatarIdx;
@@ -4542,7 +4093,7 @@ begin
   else
   begin
     Result.Name := AvatarName(LAvIdx);
-    if FSlotRemain[ARow] > 0 then
+    if FSlot.Spinning[ARow] then
     begin
       Result.Name := Result.Name + ' …';
     end;
@@ -4562,175 +4113,30 @@ begin
   begin
     var LOld := FSetupHumanRow;
     FSetupHumanRow := -1;
-    StartSlotSpin(LOld);
+    FSlot.Spin(LOld);
   end
   else
   begin
     FSetupHumanRow := FSetupCount - 1;
     FSetupAvatar[FSetupHumanRow] := -1;
-    FSlotRemain[FSetupHumanRow] := 0;
+    FSlot.StopRow(FSetupHumanRow);
   end;
 
   Repaint;
 end;
 
-// 슬롯머신 스핀 시작: AI 행에 새 타깃 아바타를 뽑고 릴을 돌린다(AOnlyRow>=0면 그 행만)
-procedure TGostopBoard.StartSlotSpin(const AOnlyRow: Integer);
-begin
-  LoadAvatarPool;
-  if FRoster.Pool.Count = 0 then
-  begin
-    Exit;
-  end;
-
-  for var R := 0 to FSetupCount - 1 do
-  begin
-    if R = FSetupHumanRow then
-    begin
-      FSetupAvatar[R] := -1;
-      FSlotRemain[R] := 0;
-      Continue;
-    end;
-
-    if (AOnlyRow >= 0) and (R <> AOnlyRow) then
-    begin
-      Continue;
-    end;
-
-    FSetupAvatar[R] := -1;   // 먼저 비워 중복 회피 계산에서 제외
-    FSetupAvatar[R] := PickUnusedAvatar;
-    FSlotDisp[R] := Random(FRoster.Pool.Count);
-    FSlotRemain[R] := 14 + R * 5 + Random(4);   // 행마다 시차를 두고 멈춤(예전보다 짧게)
-  end;
-
-  FSlotTick := 0;
-  FSlotTimer.Enabled := True;
-  TGostopAudio.Instance.Play('card_deal');
-end;
-
-procedure TGostopBoard.SlotTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if not FMatchSetupOpen then
-  begin
-    FSlotTimer.Enabled := False;
-    Exit;
-  end;
-
-  Inc(FSlotTick);
-  var LSpinning := False;
-  for var R := 0 to FSetupCount - 1 do
-  begin
-    if FSlotRemain[R] <= 0 then
-    begin
-      Continue;
-    end;
-
-    // 마지막 6스텝은 절반 속도로 감속(슬롯머신 느낌)
-    if (FSlotRemain[R] > 6) or ((FSlotTick and 1) = 0) then
-    begin
-      Dec(FSlotRemain[R]);
-      if FSlotRemain[R] = 0 then
-      begin
-        FSlotDisp[R] := FSetupAvatar[R];   // 타깃에 착지
-        TGostopAudio.Instance.Play('card_place');
-      end
-      else
-      begin
-        FSlotDisp[R] := (FSlotDisp[R] + 1) mod FRoster.Pool.Count;
-      end;
-    end;
-
-    if FSlotRemain[R] > 0 then
-    begin
-      LSpinning := True;
-    end;
-  end;
-
-  if not LSpinning then
-  begin
-    FSlotTimer.Enabled := False;
-  end;
-
-  Repaint;
-end;
+// 슬롯머신 릴 본문(스핀 시작·틱·감속·착지)은 TSlotSpin(중첩 클래스)으로 이관.
 
 // 시트 행 → 물리 위치 매핑 계산(내 시트=아래, 나머지는 위→좌→우 순. 관전은 기본 배치)
 procedure TGostopBoard.ComputeRowPos;
 begin
-  if FSetupHumanRow < 0 then
-  begin
-    // 관전: P1→위, P2→좌, P3→아래, P4→우 (2인은 위/아래)
-    case FSetupCount of
-      2:
-        begin
-          FRowPos[0] := spTop;
-          FRowPos[1] := spBottom;
-        end;
-      3:
-        begin
-          FRowPos[0] := spTop;
-          FRowPos[1] := spLeft;
-          FRowPos[2] := spBottom;
-        end;
-    else
-      begin
-        FRowPos[0] := spTop;
-        FRowPos[1] := spLeft;
-        FRowPos[2] := spBottom;
-        FRowPos[3] := spRight;
-      end;
-    end;
-
-    Exit;
-  end;
-
-  var LOthers: TArray<TSeatPos>;
-  case FSetupCount of
-    2:
-      begin
-        LOthers := [spTop];
-      end;
-    3:
-      begin
-        LOthers := [spTop, spLeft];
-      end;
-  else
-    begin
-      LOthers := [spTop, spLeft, spRight];
-    end;
-  end;
-
-  FRowPos[FSetupHumanRow] := spBottom;
-  var LK := 0;
-  for var R := 0 to FSetupCount - 1 do
-  begin
-    if R <> FSetupHumanRow then
-    begin
-      FRowPos[R] := LOthers[LK];
-      Inc(LK);
-    end;
-  end;
+  FRowPos := TSeatMapping.RowPositions(FSetupCount, FSetupHumanRow);
 end;
 
 // 설정 확정 → 자리별 아바타·난이도 반영 후 매치 시작
 procedure TGostopBoard.StartMatchFromSetup;
 begin
-  // 릴 정지 확정
-  FSlotTimer.Enabled := False;
-  for var R := 0 to FSetupCount - 1 do
-  begin
-    if (R <> FSetupHumanRow) and (FSlotRemain[R] > 0) then
-    begin
-      FSlotRemain[R] := 0;
-      FSlotDisp[R] := FSetupAvatar[R];
-    end;
-  end;
-
+  FSlot.SettleAll;   // 릴 정지 확정(남은 릴은 즉시 타깃에 착지)
   FSpectator := FSetupHumanRow < 0;
   ComputeRowPos;
 
@@ -4943,19 +4349,19 @@ begin
   Canvas.Fill.Color := TAlphaColors.White;
   TGostopFonts.Apply(Canvas, 13);
   Canvas.FillText(RectF(LIL, LIT + 21, LIR - 2, LIT + 39),
-    Format('%s원', [FormatFloat('#,##0', FMoney[APos])]), False, 1, [], TTextAlign.Trailing, TTextAlign.Center);
+    Format('%s원', [FormatFloat('#,##0', FLedger.Money[APos])]), False, 1, [], TTextAlign.Trailing, TTextAlign.Center);
 
   // 3) 전적 — 승률(%) 표시, 우측 정렬 (운 별점은 숨김 — 내부 로직으로만 작동)
-  var LTotalGames := FWins[APos] + FLosses[APos];
+  var LTotalGames := FLedger.Wins[APos] + FLedger.Losses[APos];
   var LRecordText: string;
   if LTotalGames > 0 then
   begin
-    var LWinRate := Round(FWins[APos] / LTotalGames * 100);
-    LRecordText := Format('%d승 %d패 (%d%%)', [FWins[APos], FLosses[APos], LWinRate]);
+    var LWinRate := Round(FLedger.Wins[APos] / LTotalGames * 100);
+    LRecordText := Format('%d승 %d패 (%d%%)', [FLedger.Wins[APos], FLedger.Losses[APos], LWinRate]);
   end
   else
   begin
-    LRecordText := Format('%d승 %d패', [FWins[APos], FLosses[APos]]);
+    LRecordText := Format('%d승 %d패', [FLedger.Wins[APos], FLedger.Losses[APos]]);
   end;
 
   Canvas.Fill.Color := $FFB8C4B8;
@@ -5050,9 +4456,9 @@ begin
         var LSpecH := CapturedFanSpec(APos, False);
 
         var LSkipH := -1;
-        if FGukjinMoveActive and (FGukjinMoveSeat = APos) then
+        if Assigned(FGukjinAnim) and (FGukjinAnim.Seat = APos) then
         begin
-          LSkipH := FGukjinMovePileIndex;
+          LSkipH := FGukjinAnim.PileIndex;
         end;
 
         DrawCapturedFan(LCaptured, LSpecH.A, LSpecH.B, LSpecH.C, LSpecH.Scale, LSpecH.AnchorEnd,
@@ -5144,9 +4550,9 @@ begin
         var LSpecV := CapturedFanSpec(APos, False);
 
         var LSkipV := -1;
-        if FGukjinMoveActive and (FGukjinMoveSeat = APos) then
+        if Assigned(FGukjinAnim) and (FGukjinAnim.Seat = APos) then
         begin
-          LSkipV := FGukjinMovePileIndex;
+          LSkipV := FGukjinAnim.PileIndex;
         end;
 
         DrawCapturedFanV(LCaptured, LSpecV.A, LSpecV.B, LSpecV.C, LSpecV.Scale, LSpecV.Angle,
@@ -5198,7 +4604,7 @@ begin
       begin
         var LMonth := AFloor[LOrder[D]].Month;
         // 뒤집기 선택 대기 중엔 후보를 명확히 고르도록 겹치지 않고 펼친다
-        var LStack := (LMonth = AFloor[LOrder[D - 1]].Month) and (LMonthCount[LMonth] >= 3) and (not FFlipChoosing);
+        var LStack := (LMonth = AFloor[LOrder[D - 1]].Month) and (LMonthCount[LMonth] >= 3) and (not FChoice.FlipActive);
         if LStack then
         begin
           LCurX := LCurX + LStackStep;
@@ -5260,33 +4666,7 @@ begin
   Result := PointF((LC.Left + LC.Right) / 2, (LC.Top + LC.Bottom) / 2);
 end;
 
-function TGostopBoard.IsCapturedAsset(const AAssetId: string): Boolean;
-begin
-  for var LCard in FAnimCaptured do
-  begin
-    if LCard.AssetId = AAssetId then
-    begin
-      Exit(True);
-    end;
-  end;
-
-  Result := False;
-end;
-
-function TGostopBoard.FloorMonthCenter(const AMonth: Integer): TPointF;
-begin
-  // 표시 클론 바닥에서 같은 월 카드(짝)의 위치 — 그 위에 얹기 위함
-  for var LCard in FDisplay.Floor do
-  begin
-    if LCard.Month = AMonth then
-    begin
-      Exit(CardCenterInFloor(FDisplay.Floor, LCard.AssetId));
-    end;
-  end;
-
-  var LC := CenterRegion;
-  Result := PointF((LC.Left + LC.Right) / 2, (LC.Top + LC.Bottom) / 2);
-end;
+// IsCapturedAsset/FloorMonthCenter 는 TTurnAnimation(Gostop.Board.TurnAnim)으로 이동 — 턴 애니 전용.
 
 procedure TGostopBoard.DrawCenter(const ARegion: TRectF);
 begin
@@ -5315,8 +4695,8 @@ begin
         LMaxRight := LR.Right;
       end;
 
-      var LHighlight := FChoosing and (LFloor[LRealIdx].Month = FChooseMonth);
-      if FFlipChoosing and ((LFloor[LRealIdx].AssetId = FFlipOptAssets[0]) or (LFloor[LRealIdx].AssetId = FFlipOptAssets[1])) then
+      var LHighlight := FChoice.FloorActive and (LFloor[LRealIdx].Month = FChoice.Month);
+      if FChoice.FlipActive and ((LFloor[LRealIdx].AssetId = FChoice.FlipAssets[0]) or (LFloor[LRealIdx].AssetId = FChoice.FlipAssets[1])) then
       begin
         LHighlight := True;
       end;
@@ -5432,7 +4812,7 @@ end;
 // 오링된 상대가 있으면 새 도전자 등장 연출 후 진행
 procedure TGostopBoard.GameOverContinue;
 begin
-  FGameOverTimer.Enabled := False;
+  FCountdown.Stop;
   if Assigned(FGameOverDlg) then
   begin
     FGameOverDlg.Visible := False;
@@ -5450,7 +4830,7 @@ end;
 // 게임종료 팝업 '중지'/'타이틀로' 처리(버튼 클릭·자동진행 공용)
 procedure TGostopBoard.GameOverQuit;
 begin
-  FGameOverTimer.Enabled := False;
+  FCountdown.Stop;
   if Assigned(FGameOverDlg) then
   begin
     FGameOverDlg.Visible := False;
@@ -5458,9 +4838,9 @@ begin
 
   // 휴먼이 오링된 채로 나가는 경우: 대기실(타이틀)로 나가며 시드머니를 리필하고
   // 그 사실을 개인 이력에 기록(오링된 상대 캐릭터 교체는 AI 쪽 별도 로직이라 여기선 상관없음)
-  if (not FSpectator) and (FMoney[spBottom] <= 0) then
+  if (not FSpectator) and (FLedger.IsBroke(spBottom)) then
   begin
-    FMoney[spBottom] := FConfig.SeedMoney;
+    FLedger.Money[spBottom] := FConfig.SeedMoney;
     FConfig.RefillCount := FConfig.RefillCount + 1;
     SaveSettings;
   end;
@@ -5471,48 +4851,6 @@ begin
   if Assigned(FOnStateChanged) then
   begin
     FOnStateChanged(Self);
-  end;
-end;
-
-// 게임종료 팝업 방치 카운트다운. 다 되면 자동진행(오링된 휴먼이면 타이틀로, 아니면 새게임)
-procedure TGostopBoard.GameOverTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    // 멈춰 있는 동안은 시간이 흐르지 않게 기준점만 현재로 당겨 둔다
-    FGameOverLastSec := FGameOverSw.Elapsed.TotalSeconds;
-    Exit;
-  end;
-
-  if (FGame = nil) or (FGame.Phase <> gpFinished) then
-  begin
-    FGameOverTimer.Enabled := False;
-    Exit;
-  end;
-
-  // 게임속도(FGameSpeed)와 무관하게 절대 초로 흘러야 함(속도를 올려도 다음 판까지 기다리는
-  // 시간이 짧아지지 않게) — 다른 애니메이션과 달리 FGameSpeed를 곱하지 않는다.
-  //
-  // 타이머 간격을 그대로 빼면 안 된다. FMX 타이머는 UI가 바쁠 때(AI 연산·리페인트) 틱을
-  // 흘려버려서, 16ms씩 누적하면 5초 카운트다운이 실제로는 그보다 오래 걸린다.
-  // 스톱워치로 실제 경과 시간을 재서 빼야 표시되는 초가 진짜 초가 된다.
-  var LNow := FGameOverSw.Elapsed.TotalSeconds;
-  FGameOverRemain := FGameOverRemain - (LNow - FGameOverLastSec);
-  FGameOverLastSec := LNow;
-  if FGameOverRemain > 0 then
-  begin
-    Repaint;
-    Exit;
-  end;
-
-  var LHumanBroke := (not FSpectator) and (FHumanIndex >= 0) and (FMoney[spBottom] <= 0);
-  if LHumanBroke then
-  begin
-    GameOverQuit;
-  end
-  else
-  begin
-    GameOverContinue;
   end;
 end;
 
@@ -5549,20 +4887,25 @@ begin
     LRows[I].Text := LSrc.Text;
   end;
 
-  var LHumanBroke := (not FSpectator) and (FHumanIndex >= 0) and (FMoney[spBottom] <= 0);
+  var LHumanBroke := (not FSpectator) and (FHumanIndex >= 0) and (FLedger.IsBroke(spBottom));
 
   FGameOverDlg.Present(FResultTitle, LRows, LHumanBroke,
     function: Single
     begin
-      Result := FMoneyCountT;
+      // 애니 진행 중엔 진행도, 완료 후(참조 nil)엔 1 — 최종 금액 고정 표시
+      Result := 1;
+      if Assigned(FMoneyAnim) then
+      begin
+        Result := FMoneyAnim.Progress;
+      end;
     end,
     function: Boolean
     begin
-      Result := FGameOverTimer.Enabled;
+      Result := FCountdown.Active;
     end,
     function: Single
     begin
-      Result := FGameOverRemain;
+      Result := FCountdown.Remain;
     end,
     function: Boolean
     begin
@@ -5618,54 +4961,9 @@ begin
   Repaint;
 end;
 
-// 정산창 머니 카운트 애니메이션 진행(모든 줄이 이 하나의 진행도를 공유해 동시 시작·종료됨).
-// 대기(FMoneyCountDelay) → 카운트(FMoneyCountT) 순으로 진행하고, 다 끝나면 자동진행
-// 카운트다운·버튼 활성화(FGameOverReady)를 그제서야 켠다.
-procedure TGostopBoard.MoneyCountTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if FMoneyCountDelay > 0 then
-  begin
-    FMoneyCountDelay := FMoneyCountDelay - FMoneyCountTimer.Interval / 1000;
-  end
-  else
-  begin
-    FMoneyCountT := FMoneyCountT + FMoneyCountTimer.Interval / 900 * FGameSpeed;   // 총 900ms
-
-    // 금액이 차오르는 동안 동전 소리를 일정 간격으로 흘려 숫자가 도는 것을 귀로도 알게 한다
-    if FMoneyCountT < 1 then
-    begin
-      FMoneyTickAcc := FMoneyTickAcc + FMoneyCountTimer.Interval / 1000;
-      if FMoneyTickAcc >= MONEY_TICK_INTERVAL then
-      begin
-        FMoneyTickAcc := 0;
-        TGostopAudio.Instance.Play('sfx_coin');
-      end;
-    end;
-
-    if FMoneyCountT >= 1 then
-    begin
-      FMoneyCountT := 1;
-      FMoneyCountTimer.Enabled := False;
-      FGameOverReady := True;
-
-      // 카운트다운은 벽시계 기준(타이머 틱 누적이 아니라 실제 경과 시간)
-      FGameOverRemain := GAME_OVER_COUNTDOWN_SECONDS;
-      FGameOverSw := TStopwatch.StartNew;
-      FGameOverLastSec := 0;
-      FGameOverTimer.Enabled := True;
-    end;
-  end;
-
-  Repaint;
-end;
 
 // 표준 다이얼로그 패널 시작. (제목+크기)가 직전 프레임과 다르면 새로 등장한 것으로 보고
-// 렌더 본문(옻칠 목함 프레임 + 팝인)은 Gostop.Board.Dialog 로 분리. 여기서는 팝인 상태 추적
+// 렌더 본문(옻칠 목함 프레임 + 팝인)은 Gostop.Board.DialogFrame 으로 분리. 여기서는 팝인 상태 추적
 // (어느 다이얼로그가 열렸는지 키로 감지·진행도)만 남기고 프레임 렌더는 위임한다.
 function TGostopBoard.DrawStdDialog(const ATitle: string; const AWidth, AHeight: Single): TRectF;
 begin
@@ -5694,10 +4992,40 @@ begin
   Result := Gostop.Canvas.Helper.AdjustColor(AColor, ADelta);
 end;
 
+// 마우스 위치가 올라 있는 호버 가능 rect. 직전 페인트에서 수집된 IsHot 질의 rect 에 더해,
+// 렌더러 내부에서 호버를 판정해 IsHot 수집에 잡히지 않는 컨트롤바 히트 rect 를 별도로 확인한다
+function TGostopBoard.HotZoneAt(const APoint: TPointF): TRectF;
+begin
+  for var I := 0 to FHotZones.Count - 1 do
+  begin
+    if FHotZones[I].Contains(APoint) then
+    begin
+      Exit(FHotZones[I]);
+    end;
+  end;
+
+  var LBarRects: TArray<TRectF> := [FBtnPauseBar, FBtnAutoBar, FMuteRect, FVolTrackRect, FSpeedRect, FCreditRect];
+  for var LRect in LBarRects do
+  begin
+    if LRect.Contains(APoint) then
+    begin
+      Exit(LRect);
+    end;
+  end;
+
+  Result := TRectF.Empty;
+end;
+
 // 현재 마우스 위치가 이 영역 위에 있는가(호버 판정 공용). 애니메이션 중엔 입력을 안 받으므로 호버도 끔
 function TGostopBoard.IsHot(const ARect: TRectF): Boolean;
 begin
-  Result := (not Assigned(FDisplay)) and (not FDealing) and (not FShuffling) and (not FReplacing) and ARect.Contains(FMousePos);
+  // Paint 중 질의된 rect 를 수집해 두면 MouseMove 가 "호버 대상이 바뀌었는가"를 판정할 수 있다
+  if FCollectHotZones then
+  begin
+    FHotZones.Add(ARect);
+  end;
+
+  Result := (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing) and ARect.Contains(FMousePos);
 end;
 
 // 이 영역을 누른 채 마우스 버튼이 눌려 있는가(눌림 효과 공용)
@@ -5719,12 +5047,12 @@ end;
 function TGostopBoard.HumanCanShodang: Boolean;
 begin
   Result := False;
-  if FShodangActive or FSpectator or (FPlayerCount <> 3) or (FGame = nil) then
+  if FShodang.Active or FSpectator or (FPlayerCount <> 3) or (FGame = nil) then
   begin
     Exit;
   end;
 
-  if Assigned(FDisplay) or (FHumanIndex < 0) then
+  if Assigned(FTurnAnim) or (FHumanIndex < 0) then
   begin
     Exit;
   end;
@@ -5802,10 +5130,10 @@ begin
   else
     begin
       // 한 명 수락 → 그 사람을 밀어줌, 거절자는 독박 대기
-      FShodangActive := True;
-      FShodangCaller := LDecision.Caller;
-      FShodangAccepter := LDecision.Accepter;
-      FShodangDecliner := LDecision.Decliner;
+      FShodang.Active := True;
+      FShodang.Caller := LDecision.Caller;
+      FShodang.Accepter := LDecision.Accepter;
+      FShodang.Decliner := LDecision.Decliner;
       QueueEffect(Format('쇼당! %s 수락 — %s 독박',
         [FGame.Player(LDecision.Accepter).Name, FGame.Player(LDecision.Decliner).Name]));
     end;
@@ -5853,17 +5181,17 @@ begin
       LAiOpp := LOpps[1];
     end;
 
-    FShodangPending := True;
-    FShodangPendCaller := ACaller;
-    FShodangPendAiOpp := LAiOpp;
-    FShodangPendAiAccept := Random(100) < 60;
+    FShodang.Pending := True;
+    FShodang.PendCaller := ACaller;
+    FShodang.PendAiOpp := LAiOpp;
+    FShodang.PendAiAccept := Random(100) < 60;
 
     // 공개할 위협 패
-    FShodangCards := nil;
+    FShodang.Cards := nil;
     var LDet := TShodang.Detect(FGame, ACaller);
     for var LT in LDet.Threats do
     begin
-      FShodangCards := FShodangCards + [LT.CardId];
+      FShodang.Cards := FShodang.Cards + [LT.CardId];
     end;
 
     ShowShodangDialog;
@@ -5882,18 +5210,18 @@ end;
 // 사람이 AI 쇼당에 수락/거절 응답
 procedure TGostopBoard.HumanRespondShodang(const AAccept: Boolean);
 begin
-  if not FShodangPending then
+  if not FShodang.Pending then
   begin
     Exit;
   end;
 
-  FShodangPending := False;
+  FShodang.Pending := False;
   if Assigned(FShodangDlg) then
   begin
     FShodangDlg.Visible := False;
   end;
 
-  ResolveShodang(FShodangPendCaller, FHumanIndex, FShodangPendAiOpp, AAccept, FShodangPendAiAccept);
+  ResolveShodang(FShodang.PendCaller, FHumanIndex, FShodang.PendAiOpp, AAccept, FShodang.PendAiAccept);
 end;
 
 // AI 쇼당 → 사람에게 수락/거절 묻는 표준 다이얼로그(공개 패 + [받기][거절])
@@ -5909,7 +5237,7 @@ begin
   end;
 
   var LCS := CardSize;
-  FShodangDlg.Present(FGame.Player(FShodangPendCaller).Name, FShodangCards, LCS.Width, LCS.Height, FImages,
+  FShodangDlg.Present(FGame.Player(FShodang.PendCaller).Name, FShodang.Cards, LCS.Width, LCS.Height, FImages,
     procedure(AAccept: Boolean)
     begin
       HumanRespondShodang(AAccept);
@@ -5924,14 +5252,11 @@ begin
     GenerateFeltTile;
   end;
 
-  if (FFeltTile <> nil) and (FFeltTile.Width > 0) then
+  if Assigned(FFeltBrush) and (FFeltTile.Width > 0) then
   begin
-    // 타일 비트맵 브러시로 한 번에 채운다(프레임당 DrawBitmap 수십~수백회 회피)
-    Canvas.Fill.Kind := TBrushKind.Bitmap;
-    Canvas.Fill.Bitmap.Bitmap := FFeltTile;
-    Canvas.Fill.Bitmap.WrapMode := TWrapMode.Tile;
-    Canvas.FillRect(LocalRect, 0, 0, [], 1);
-    Canvas.Fill.Kind := TBrushKind.Solid;   // 이후 그리기에 영향 없게 복원
+    // 미리 구성해 둔 타일 비트맵 브러시로 한 번에 채운다(프레임당 DrawBitmap 수십~수백회 회피,
+    // 브러시에 타일을 매 프레임 재대입하는 픽셀 복사도 회피)
+    Canvas.FillRect(LocalRect, 0, 0, [], 1, FFeltBrush);
   end
   else
   begin
@@ -5944,14 +5269,14 @@ begin
   DrawControlBar;
 
   // 기리(딜 전 말번 커팅) 단계
-  if FGiriPhase then
+  if FGiriRite.Active then
   begin
     DrawGiri;
     Exit;
   end;
 
   // 선 뽑기(밤일낮장) 단계
-  if FSeonPicking then
+  if FSeonPick.Active then
   begin
     DrawSeonPick;
     Exit;
@@ -5984,7 +5309,7 @@ begin
   end;
 
   // 빠지는 자리의 손패가 뒷패로 합쳐지는 연출(광 발표 뒤 · 플레이 시작 전)
-  if FFoldT < 1 then
+  if Assigned(FFoldAnim) then
   begin
     DrawSitOutFold;
     Exit;
@@ -6004,11 +5329,11 @@ begin
   end;
 
   // 현재 턴 위치(강조용). 애니 중이면 행위자 자리를 강조
-  var LHasCurrent := (FGame.Phase <> gpFinished) or Assigned(FDisplay);
+  var LHasCurrent := (FGame.Phase <> gpFinished) or Assigned(FTurnAnim);
   var LCurPos := spBottom;
-  if Assigned(FDisplay) then
+  if Assigned(FTurnAnim) then
   begin
-    LCurPos := PhysicalPos(FAnimActor);
+    LCurPos := PhysicalPos(FTurnAnim.Actor);
   end
   else
   if FGame.Phase <> gpFinished then
@@ -6043,15 +5368,15 @@ begin
   DrawPanels;
 
   // 보너스 뽑기: 뒷패 펼쳐 고르기 오버레이(턴 애니 중엔 숨김)
-  if (FGame.Phase = gpAwaitingBonusDraw) and (not Assigned(FDisplay)) then
+  if (FGame.Phase = gpAwaitingBonusDraw) and (not Assigned(FTurnAnim)) then
   begin
     DrawBonusDraw;
   end;
 
   // 애니메이션 중이면 플라이어만, 아니면 종료/고·스톱 팝업
-  if Assigned(FDisplay) then
+  if Assigned(FTurnAnim) then
   begin
-    DrawFlyers;
+    FTurnAnim.DrawFlyers;
   end
   else
   begin
@@ -6079,10 +5404,26 @@ end;
 // 실제 화면 그리기(PaintGame) 후, 일시정지 중이면 그 위에 딤+안내를 얹는다(모든 단계 공통)
 procedure TGostopBoard.Paint;
 begin
+  // 이번 페인트에서 호버 가능 rect 를 새로 수집한다(MouseMove 의 조건부 Repaint 판정용)
+  FHotZones.Clear;
+  FCollectHotZones := True;
+  try
+    DoPaintScene;
+  finally
+    FCollectHotZones := False;
+  end;
+end;
+
+procedure TGostopBoard.DoPaintScene;
+begin
   PaintGame;
 
-  // 국진 → 쌍피 이동은 더미 위를 지나가므로 카드보다 뒤에, 배너보다는 앞에 그린다
-  DrawGukjinMove;
+  // 국진 → 쌍피 이동은 더미 위를 지나가므로 카드보다 뒤에, 배너보다는 앞에 그린다.
+  // z-순서 유지를 위해 매니저 DrawAll(최상단)이 아니라 여기서 애니의 렌더를 부른다
+  if Assigned(FGukjinAnim) then
+  begin
+    FGukjinAnim.DrawFlying;
+  end;
 
   // 특수 상황 배너(쪽/따닥/싹쓸이/폭탄/흔들기/뻑/총통/연사…)는 PaintGame 밖에서 그린다.
   // PaintGame 은 협상·광판매 발표·타이틀 단계에서 일찍 Exit 하므로 그 안에서 그리면
@@ -6134,7 +5475,7 @@ begin
       end;
 
       // 지금 마침 내 턴이면 곧바로 진행되게 트리거
-      if (FGame <> nil) and (FGame.Current = FHumanIndex) and (not Assigned(FDisplay)) then
+      if (FGame <> nil) and (FGame.Current = FHumanIndex) and (not Assigned(FTurnAnim)) then
       begin
         FAiTimer.Enabled := True;
       end;
@@ -6177,10 +5518,10 @@ end;
 
 function TGostopBoard.RState: TGameState;
 begin
-  // 애니 진행 중이면 표시용 클론, 아니면 실제 상태
-  if Assigned(FDisplay) then
+  // 턴 애니 진행 중이면 애니가 소유한 표시용 클론, 아니면 실제 상태
+  if Assigned(FTurnAnim) then
   begin
-    Result := FDisplay;
+    Result := FTurnAnim.Display;
   end
   else
   begin
@@ -6265,90 +5606,22 @@ begin
   end;
 end;
 
-const
-  EFFECT_SHOW_MS = 1500;
-  EFFECT_GAP_MS = 300;
 
+// 큐·페이싱 본문은 TEffectBanner(중첩 클래스)로 이관 — 위임 래퍼(ITurnAnimHost 계약 유지)
 procedure TGostopBoard.QueueEffect(const AText: string);
 begin
-  if AText = '' then
-  begin
-    Exit;
-  end;
-
-  // 지금 아무것도 표시/대기 중이 아니면(빈 큐 + 타이머 꺼짐) 바로 시작, 아니면 큐에 쌓아 순서를 지킴
-  var LWasIdle := (FEffectText = '') and (not FEffectGap) and (not FEffectTimer.Enabled);
-  SetLength(FEffectQueue, Length(FEffectQueue) + 1);
-  FEffectQueue[High(FEffectQueue)] := AText;
-  if LWasIdle then
-  begin
-    ShowNextQueuedEffect;
-  end;
+  FEffect.Enqueue(AText);
 end;
-
-procedure TGostopBoard.ShowNextQueuedEffect;
-begin
-  if FEffectQueueIdx > High(FEffectQueue) then
-  begin
-    FEffectText := '';
-    FEffectQueue := nil;
-    FEffectQueueIdx := 0;
-    Exit;
-  end;
-
-  FEffectText := FEffectQueue[FEffectQueueIdx];
-  Inc(FEffectQueueIdx);
-  FEffectGap := False;
-  FEffectTimer.Interval := EFFECT_SHOW_MS;
-  FEffectTimer.Enabled := False;
-  FEffectTimer.Enabled := True;
-end;
-
-procedure TGostopBoard.EffectTimerTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  FEffectTimer.Enabled := False;
-
-  if FEffectGap then
-  begin
-    // 공백 구간이 끝났으면 다음 이벤트 배너를 이어서 표시
-    ShowNextQueuedEffect;
-  end
-  else
-  begin
-    FEffectText := '';
-    if FEffectQueueIdx <= High(FEffectQueue) then
-    begin
-      // 보여줄 배너가 더 있으면 곧바로 잇지 않고 짧은 공백을 둬 서로 다른 이벤트임을 알 수 있게 한다
-      FEffectGap := True;
-      FEffectTimer.Interval := EFFECT_GAP_MS;
-      FEffectTimer.Enabled := True;
-    end
-    else
-    begin
-      FEffectQueue := nil;
-      FEffectQueueIdx := 0;
-      MaybeBeginGameOver;   // 배너가 다 끝났으니 미뤄둔 정산창이 있으면 지금 띄운다
-    end;
-  end;
-
-  Repaint;
-end;
-
 
 // 렌더 본문은 Gostop.Board.OverlayRender 로 분리됨. 텍스트·중앙영역·흔들림오프셋만 뽑아 위임.
 procedure TGostopBoard.DrawEffectBanner;
 begin
-  if FEffectText = '' then
+  if FEffect.Text = '' then
   begin
     Exit;
   end;
 
-  TOverlayRender.EffectBanner(Canvas, FEffectText, CenterRegion, ShakeOffsetX);
+  TOverlayRender.EffectBanner(Canvas, FEffect.Text, CenterRegion, ShakeOffsetX);
 end;
 
 // 나가리(무승부) 연출을 시작한다. 모든 좌석의 먹은 패를 스냅샷으로 떠, 각 좌석 아바타에서
@@ -6408,6 +5681,12 @@ end;
 
 function TGostopBoard.GetGameSpeed: Single;
 begin
+  // 일시정지 중에는 0 — 애니 매니저가 진행을 멈춰 이관된 모든 연출이 함께 정지한다
+  if FPaused then
+  begin
+    Exit(0);
+  end;
+
   Result := FGameSpeed;
 end;
 
@@ -6530,745 +5809,58 @@ begin
   end;
 end;
 
-procedure TGostopBoard.PlayTurnSound;
-begin
-  // 이번 턴의 대표 특수 이벤트를 정해 둔다(먹기 단계에서 재생). 단일 채널이므로 하나만.
-  FTurnSpecialKind := pekTurnPass;
-  FTurnSpecialPri := 0;
-  for var LEvt in FTurnEvents do
-  begin
-    var LPri := EventSoundPriority(LEvt.Kind);
-    if LPri > FTurnSpecialPri then
-    begin
-      FTurnSpecialPri := LPri;
-      FTurnSpecialKind := LEvt.Kind;
-    end;
-  end;
-
-  // 먹기(캡처)가 없으면 먹기 단계가 안 도니 특수/고·스톱 소리는 지금 재생
-  if (FTurnSpecialPri > 0) and (Length(FAnimCaptured) = 0) then
-  begin
-    TGostopAudio.Instance.PlayEvent(FTurnSpecialKind);
-  end;
-end;
-
+// 턴 애니메이션 시작 — 진행·표시용 상태 전진·플라이어 렌더는 TTurnAnimation(매니저)이 맡는다.
+// 여기서는 출발점(사람=클릭 rect)만 계산해 넘기고, 완료 콜백에서 참조를 끊고 다음 흐름을 잇는다.
 procedure TGostopBoard.StartTurnAnimation(const ABefore: TGameState; const AOnDone: TProc);
+var
+  LOnDone: TProc;   // 클로저가 캡처하므로 var 블록에 둔다
 begin
-  FAnimActor := ABefore.Current;
-  FAnimPlayed := CardsRemoved(ABefore.Player(FAnimActor).Hand, FGame.Player(FAnimActor).Hand);
-  FAnimDrawn := CardsRemoved(ABefore.Stock, FGame.Stock);
-  // 스톡은 맨 뒤(Count-1)부터 먼저 뽑히는데(DrawNonBonus 참조) CardsRemoved는 원래 리스트의
-  // 오름차순 인덱스 순서로 돌려줘 실제 뽑은 순서와 반대다 — 보너스패 연쇄 애니메이션이 뽑힌 순서
-  // 그대로(보너스패부터 → 마지막에 결과 카드) 재생되도록 순서를 뒤집는다
-  for var LLo := 0 to (Length(FAnimDrawn) div 2) - 1 do
-  begin
-    var LHi := High(FAnimDrawn) - LLo;
-    var LTmp := FAnimDrawn[LLo];
-    FAnimDrawn[LLo] := FAnimDrawn[LHi];
-    FAnimDrawn[LHi] := LTmp;
-  end;
-
-  FAnimCaptured := CardsAdded(ABefore.Player(FAnimActor).Captured, FGame.Player(FAnimActor).Captured);
-  PlayTurnSound;
-  FAnimDone := AOnDone;
-  SetLength(FRestCards, 0);
-  SetLength(FRestPts, 0);
-
-  // 뻑·따닥 등 효과 배너는 그 결과가 실제로 화면에 드러나는 단계에서 띄운다(먹기>뒤집기>놓기 순으로
-  // 마지막에 벌어지는 단계) — 그래야 카드가 실제로 움직이기 전에 배너부터 먼저 뜨는 일이 없다
-  if Length(FAnimCaptured) > 0 then
-  begin
-    FEffectStage := 4;
-  end
-  else
-  if Length(FAnimDrawn) > 0 then
-  begin
-    FEffectStage := 2;
-  end
-  else
-  if Length(FAnimPlayed) > 0 then
-  begin
-    FEffectStage := 1;
-  end
-  else
-  begin
-    FEffectStage := 0;
-  end;
-
-  // 애니메이션할 게 없으면(고/스톱 등) 즉시 완료
-  if (Length(FAnimPlayed) = 0) and (Length(FAnimDrawn) = 0) and (Length(FAnimCaptured) = 0) then
-  begin
-    CollectTurnEffects;
-    ABefore.Free;
-    FAnimDone := nil;
-    if Assigned(AOnDone) then
-    begin
-      AOnDone();
-    end;
-
-    Exit;
-  end;
+  LOnDone := AOnDone;
 
   // 출발점: 사람 놓기=클릭한 손패 rect, 그 외=행위자 자리 중심
-  var LActorRegion := SeatRegion(PhysicalPos(FAnimActor));
-  if (FAnimActor = FHumanIndex) and (FClickRect.Width > 0) then
+  var LActorRegion := SeatRegion(PhysicalPos(ABefore.Current));
+  var LPlayedFrom := PointF((LActorRegion.Left + LActorRegion.Right) / 2, (LActorRegion.Top + LActorRegion.Bottom) / 2);
+  if (ABefore.Current = FHumanIndex) and (FClickRect.Width > 0) then
   begin
-    FAnimPlayedFrom := PointF((FClickRect.Left + FClickRect.Right) / 2, (FClickRect.Top + FClickRect.Bottom) / 2);
-  end
-  else
-  begin
-    FAnimPlayedFrom := PointF((LActorRegion.Left + LActorRegion.Right) / 2, (LActorRegion.Top + LActorRegion.Bottom) / 2);
+    LPlayedFrom := PointF((FClickRect.Left + FClickRect.Right) / 2, (FClickRect.Top + FClickRect.Bottom) / 2);
   end;
 
-  // 뒷패 위치: 중앙 오른쪽
-  var LC := CenterRegion;
-  FAnimDrawnFrom := PointF(LC.Right - 40, (LC.Top + LC.Bottom) / 2);
+  var LAnim := TTurnAnimation.Start(Self, Self, ABefore, FGame, LPlayedFrom, FTurnEvents.ToArray);
+  if LAnim = nil then
+  begin
+    // 애니메이션할 게 없음(고/스톱 등) — 소리·배너는 Start 가 처리했으니 즉시 다음으로
+    if Assigned(LOnDone) then
+    begin
+      LOnDone();
+    end;
 
-  // 표시용 클론을 before로 시작해 단계별로 진행
-  FDisplay := ABefore;
+    Exit;
+  end;
+
+  FTurnAnim := LAnim;
+  LAnim.OnDone :=
+    procedure
+    begin
+      // 이 시점에 애니 객체는 이미 매니저가 해제했다(OwnsObjects) — 참조부터 끊어야
+      // 아래 콜백(AfterAction 등)이 RState 로 해제된 Display 를 읽지 않는다
+      FTurnAnim := nil;
+      if Assigned(LOnDone) then
+      begin
+        LOnDone();
+      end;
+    end;
   FAiTimer.Enabled := False;
-  FAnimStage := 0;
-  AnimAdvanceStage;
-  FAnimTimer.Enabled := True;
+  FAnimMgr.Add(LAnim);
 end;
 
-procedure TGostopBoard.AnimApplyStageStart(const AStage: Integer);
-begin
-  // 뻑·따닥 등 효과 배너는 그 결과가 실제로 보이는 단계가 시작될 때 띄운다(StartTurnAnimation에서 계산한 FEffectStage).
-  // 단, 보너스패로 여러 장을 이어 뒤집는 중이면(뒤집기 단계 시작 시점엔 아직 결과가 나온 게 아니라
-  // "한장 더~"만 뜨는 상태) — 실제 결과 카드(마지막 장)의 구간이 시작될 때 AnimTick에서 대신 띄운다.
-  var LDeferToLastDraw := (AStage = 2) and (Length(FAnimDrawn) > 1);
-  if (AStage = FEffectStage) and (not LDeferToLastDraw) then
-  begin
-    CollectTurnEffects;
-  end;
-
-  var CS := CardSize;
-  // 먹는 패를 짝 위에 얹을 때 오른쪽-아래로 살짝 밀어 짝이 드러나게
-  var LRestOff := PointF(CS.Width * 0.16, CS.Height * 0.26);
-
-  case AStage of
-    1:
-      begin
-        // 놓기 소리
-        TGostopAudio.Instance.Play('card_place');
-        // 손패에서 들어올림. 먹는 패는 짝 위(오버레이), 그냥 놓는 패는 제 슬롯
-        for var LCard in FAnimPlayed do
-        begin
-          RemoveCardByAsset(FDisplay.Player(FAnimActor).Hand, LCard.AssetId);
-        end;
-
-        var LTemp := TList<THwatuCard>.Create;
-        try
-          LTemp.AddRange(FDisplay.Floor);
-          for var LCard in FAnimPlayed do
-          begin
-            if not IsCapturedAsset(LCard.AssetId) then
-            begin
-              LTemp.Add(LCard);
-            end;
-          end;
-
-          SetLength(FFlySources, Length(FAnimPlayed));
-          SetLength(FFlyTargets, Length(FAnimPlayed));
-          for var I := 0 to High(FAnimPlayed) do
-          begin
-            FFlySources[I] := FAnimPlayedFrom;
-            if IsCapturedAsset(FAnimPlayed[I].AssetId) then
-            begin
-              var LM := FloorMonthCenter(FAnimPlayed[I].Month);
-              // 폭탄처럼 같은 월 손패 여러 장이 한꺼번에 잡히면 목표점이 완전히 겹쳐 한 장처럼
-              // 보이지 않도록, 같은 월 카드일수록 조금씩 더 벌려 쌓는다
-              var LDup := 0;
-              for var K := 0 to I - 1 do
-              begin
-                if IsCapturedAsset(FAnimPlayed[K].AssetId) and (FAnimPlayed[K].Month = FAnimPlayed[I].Month) then
-                begin
-                  Inc(LDup);
-                end;
-              end;
-
-              FFlyTargets[I] := PointF(LM.X + LRestOff.X + LDup * CS.Width * 0.12,
-                LM.Y + LRestOff.Y + LDup * CS.Height * 0.10);
-            end
-            else
-            begin
-              FFlyTargets[I] := CardCenterInFloor(LTemp, FAnimPlayed[I].AssetId);
-            end;
-          end;
-        finally
-          LTemp.Free;
-        end;
-      end;
-    2:
-      begin
-        // 뒤집기 소리(폴리포니라 놓기 소리와 겹쳐도 안 끊김) — 첫 장은 여기서, 나머지(보너스라
-        // 다시 뒤집은 카드)는 AnimTick이 각자의 구간이 시작될 때마다 재생한다
-        TGostopAudio.Instance.Play('card_flip');
-        FAnimDrawSoundIdx := 0;
-
-        // 첫 장부터 보너스패면 곧바로 "한장 더~" 안내(같은 월 뒤집기가 이어짐을 알림).
-        // 단, 그 보너스패가 뒷패의 마지막 장이면 더 뒤집을 패가 없으므로 안내하지 않는다.
-        if (Length(FAnimDrawn) > 1) and (FAnimDrawn[0].Kind = hkBonus) then
-        begin
-          QueueEffect('한장 더~');
-        end;
-
-        // 뒷패에서 들어올림(놓기와 동일 처리)
-        for var LCard in FAnimDrawn do
-        begin
-          RemoveCardByAsset(FDisplay.Stock, LCard.AssetId);
-        end;
-
-        var LTemp := TList<THwatuCard>.Create;
-        try
-          LTemp.AddRange(FDisplay.Floor);
-          for var LCard in FAnimDrawn do
-          begin
-            if not IsCapturedAsset(LCard.AssetId) then
-            begin
-              LTemp.Add(LCard);
-            end;
-          end;
-
-          SetLength(FFlySources, Length(FAnimDrawn));
-          SetLength(FFlyTargets, Length(FAnimDrawn));
-          for var I := 0 to High(FAnimDrawn) do
-          begin
-            FFlySources[I] := FAnimDrawnFrom;
-            if IsCapturedAsset(FAnimDrawn[I].AssetId) then
-            begin
-              var LM := FloorMonthCenter(FAnimDrawn[I].Month);
-              FFlyTargets[I] := PointF(LM.X + LRestOff.X, LM.Y + LRestOff.Y);
-            end
-            else
-            begin
-              FFlyTargets[I] := CardCenterInFloor(LTemp, FAnimDrawn[I].AssetId);
-            end;
-          end;
-        finally
-          LTemp.Free;
-        end;
-      end;
-    4:
-      begin
-        // 먹기(가져가기) 소리: 특수가 있으면 특수, 없으면 슬라이드 '씁~~'
-        if FTurnSpecialPri > 0 then
-        begin
-          TGostopAudio.Instance.PlayEvent(FTurnSpecialKind);
-        end
-        else
-        begin
-          TGostopAudio.Instance.Play('card_capture');
-        end;
-
-        // 소스: 얹혀있던 위치(FRest) > 바닥 위치 > 상대 획득더미(뺏어온 피). 타깃은 내 획득더미
-        SetLength(FFlySources, Length(FAnimCaptured));
-        SetLength(FFlyTargets, Length(FAnimCaptured));
-        SetLength(FFlyIsPi, Length(FAnimCaptured));
-        var LAnchor := CapturedAnchor(FAnimActor);
-        FCaptureConvergePt := LAnchor;   // 손패·바닥패(비-피)를 하나도 못 찾은 극단적 경우의 기본값
-        var LConvergeSet := False;
-        var LStolen := 0;
-        for var I := 0 to High(FAnimCaptured) do
-        begin
-          FFlyTargets[I] := LAnchor;
-          FFlyIsPi[I] := False;
-          var LAsset := FAnimCaptured[I].AssetId;
-          var LFound := False;
-
-          // 짝 위에 얹혀 대기 중이던 패
-          for var J := 0 to High(FRestCards) do
-          begin
-            if FRestCards[J].AssetId = LAsset then
-            begin
-              FFlySources[I] := FRestPts[J];
-              LFound := True;
-              Break;
-            end;
-          end;
-
-          // 바닥에 있으면 바닥 제자리
-          if not LFound then
-          begin
-            for var K := 0 to FDisplay.Floor.Count - 1 do
-            begin
-              if FDisplay.Floor[K].AssetId = LAsset then
-              begin
-                FFlySources[I] := CardCenterInFloor(FDisplay.Floor, LAsset);
-                LFound := True;
-                Break;
-              end;
-            end;
-          end;
-
-          // 손패·바닥패(비-피) 중 처음 찾은 위치를 "싼 무더기가 있던 자리"로 삼는다(피가 1단계로 모일 지점)
-          if LFound and (not LConvergeSet) then
-          begin
-            FCaptureConvergePt := FFlySources[I];
-            LConvergeSet := True;
-          end;
-
-          // 그 외 = 상대에게서 뺏어온 피 → 그 상대 획득더미에서 날아옴(1단계: 싼 무더기 자리로 먼저 모임)
-          if not LFound then
-          begin
-            var P := 0;
-            while (not LFound) and (P < FDisplay.PlayerCount) do
-            begin
-              if P <> FAnimActor then
-              begin
-                for var Q := 0 to FDisplay.Player(P).Captured.Count - 1 do
-                begin
-                  if FDisplay.Player(P).Captured[Q].AssetId = LAsset then
-                  begin
-                    FFlySources[I] := CapturedAnchor(P);
-                    FFlyIsPi[I] := True;
-                    LFound := True;
-                    Inc(LStolen);
-                    Break;
-                  end;
-                end;
-              end;
-
-              Inc(P);
-            end;
-          end;
-
-          if not LFound then
-          begin
-            FFlySources[I] := LAnchor;
-          end;
-        end;
-
-        // 뺏어온 피가 있으면 뺏기 소리(폴리포니라 다른 소리와 겹쳐도 됨) + 눈에 띄도록 이 단계를 늦춤
-        FAnimStealCount := LStolen;
-        if LStolen > 0 then
-        begin
-          TGostopAudio.Instance.Play('sfx_pi_steal');
-        end;
-
-        // 표시 클론의 바닥/획득더미에서 제거(FRest 카드는 표시에 없어 제거 대상 아님)
-        for var LCard in FAnimCaptured do
-        begin
-          if not RemoveCardByAsset(FDisplay.Floor, LCard.AssetId) then
-          begin
-            for var P := 0 to FDisplay.PlayerCount - 1 do
-            begin
-              if RemoveCardByAsset(FDisplay.Player(P).Captured, LCard.AssetId) then
-              begin
-                Break;
-              end;
-            end;
-          end;
-        end;
-      end;
-  end;
-end;
-
-procedure TGostopBoard.AnimApplyStageEnd(const AStage: Integer);
-begin
-  case AStage of
-    1:
-      begin
-        // 먹는 패는 짝 위에 얹어 대기(FRest), 그냥 놓는 패는 바닥에 안착
-        for var I := 0 to High(FAnimPlayed) do
-        begin
-          if IsCapturedAsset(FAnimPlayed[I].AssetId) then
-          begin
-            var LN := Length(FRestCards);
-            SetLength(FRestCards, LN + 1);
-            SetLength(FRestPts, LN + 1);
-            FRestCards[LN] := FAnimPlayed[I];
-            FRestPts[LN] := FFlyTargets[I];
-          end
-          else
-          begin
-            FDisplay.Floor.Add(FAnimPlayed[I]);
-          end;
-        end;
-      end;
-    2:
-      begin
-        for var I := 0 to High(FAnimDrawn) do
-        begin
-          if IsCapturedAsset(FAnimDrawn[I].AssetId) then
-          begin
-            var LN := Length(FRestCards);
-            SetLength(FRestCards, LN + 1);
-            SetLength(FRestPts, LN + 1);
-            FRestCards[LN] := FAnimDrawn[I];
-            FRestPts[LN] := FFlyTargets[I];
-          end
-          else
-          begin
-            FDisplay.Floor.Add(FAnimDrawn[I]);
-          end;
-        end;
-      end;
-    4:
-      begin
-        for var LCard in FAnimCaptured do
-        begin
-          FDisplay.Player(FAnimActor).Captured.Add(LCard);
-        end;
-      end;
-  end;
-end;
-
-procedure TGostopBoard.AnimAdvanceStage;
-begin
-  // 다음 '내용 있는' 단계로 진행하며 시작 훅 적용. 없으면 종료.
-  repeat
-    Inc(FAnimStage);
-    FAnimT := 0;
-
-    var LHasContent: Boolean;
-    case FAnimStage of
-      1:
-        begin
-          LHasContent := Length(FAnimPlayed) > 0;
-        end;
-      2:
-        begin
-          LHasContent := Length(FAnimDrawn) > 0;
-        end;
-      3:
-        begin
-          // 뒤집기 후 멈춤(뒷패를 뒤집었을 때만)
-          LHasContent := Length(FAnimDrawn) > 0;
-        end;
-      4:
-        begin
-          LHasContent := Length(FAnimCaptured) > 0;
-        end;
-    else
-      begin
-        FinishAnimation;
-        Exit;
-      end;
-    end;
-
-    if LHasContent then
-    begin
-      AnimApplyStageStart(FAnimStage);
-      Exit;
-    end;
-  until False;
-end;
-
-// 보너스패로 여러 장을 순서대로 뒤집을 때 카드별 시간 구간을 계산한다. 보너스패는 착지 후
-// BONUS_HOLD_MS만큼 그대로 멈춰 있어("한장 더~" 등 안내를 읽을 시간을 줌) 다음 장이 바로
-// 이어 날아가지 않게 한다 — 후속이 있는 연출이 너무 빨리 지나가 버리는 문제 방지.
-// AWinStart/AWinEnd = 전체(0~1) 중 그 카드의 구간, AFlyEnd = 그중 실제 날아가는(착지까지) 부분의 끝.
-procedure TGostopBoard.ComputeDrawWindows(out AWinStart, AFlyEnd, AWinEnd: TArray<Single>; out ATotalMs: Single);
-const
-  FLY_MS = 320.0;
-  BONUS_HOLD_MS = 650.0;
-begin
-  var LN := Length(FAnimDrawn);
-  SetLength(AWinStart, LN);
-  SetLength(AFlyEnd, LN);
-  SetLength(AWinEnd, LN);
-  if LN = 0 then
-  begin
-    ATotalMs := 1;
-    Exit;
-  end;
-
-  var LDurs: TArray<Single>;
-  SetLength(LDurs, LN);
-  ATotalMs := 0;
-  for var I := 0 to LN - 1 do
-  begin
-    LDurs[I] := FLY_MS;
-    if FAnimDrawn[I].Kind = hkBonus then
-    begin
-      LDurs[I] := LDurs[I] + BONUS_HOLD_MS;
-    end;
-
-    ATotalMs := ATotalMs + LDurs[I];
-  end;
-
-  var LCum := 0.0;
-  for var I := 0 to LN - 1 do
-  begin
-    AWinStart[I] := LCum / ATotalMs;
-    AFlyEnd[I] := (LCum + FLY_MS) / ATotalMs;
-    LCum := LCum + LDurs[I];
-    AWinEnd[I] := LCum / ATotalMs;
-  end;
-end;
-
-procedure TGostopBoard.AnimTick(Sender: TObject);
-begin
-  if FPaused then
-  begin
-    Exit;
-  end;
-
-  if (FDisplay = nil) or (FAnimStage = 0) then
-  begin
-    FAnimTimer.Enabled := False;
-    Exit;
-  end;
-
-  // 단계별 지속시간(ms)
-  var LDur: Single := 240.0;
-  var LDrawWinStart, LDrawFlyEnd, LDrawWinEnd: TArray<Single>;
-  case FAnimStage of
-    2:
-      begin
-        if Length(FAnimDrawn) > 1 then
-        begin
-          // 보너스패가 나와 다시 뒤집은 경우: 카드별 구간(뒤집기+보너스 정지시간)을 계산해 총 시간으로 씀
-          ComputeDrawWindows(LDrawWinStart, LDrawFlyEnd, LDrawWinEnd, LDur);
-        end
-        else
-        begin
-          LDur := 320;
-        end;
-      end;
-    3:
-      begin
-        LDur := 220;   // 멈춤
-      end;
-    4:
-      begin
-        LDur := 260;
-        if FAnimStealCount > 0 then
-        begin
-          LDur := 620;   // 상대에게서 피를 뺏어올 땐 눈에 띄도록 느리게
-        end;
-      end;
-  end;
-
-  FAnimT := FAnimT + FAnimTimer.Interval / LDur * FGameSpeed;
-
-  // 보너스패로 여러 장을 순서대로 뒤집는 중이면, 새 카드의 구간에 들어설 때마다 뒤집기 소리 재생
-  // + 그 카드도 보너스패면 "한장 더~" 안내를 다시 띄운다(또 이어서 뒤집힘을 알림)
-  if (FAnimStage = 2) and (Length(FAnimDrawn) > 1) then
-  begin
-    var LWinIdx := 0;
-    for var I := 0 to High(LDrawWinStart) do
-    begin
-      if FAnimT >= LDrawWinStart[I] then
-      begin
-        LWinIdx := I;
-      end;
-    end;
-
-    if LWinIdx > FAnimDrawSoundIdx then
-    begin
-      FAnimDrawSoundIdx := LWinIdx;
-      TGostopAudio.Instance.Play('card_flip');
-      // 이 보너스패가 뒷패의 마지막 장이면(체인에서 더 이어질 카드가 없으면) 안내하지 않는다.
-      if (FAnimDrawn[LWinIdx].Kind = hkBonus) and (LWinIdx < High(FAnimDrawn)) then
-      begin
-        QueueEffect('한장 더~');
-      end;
-
-      // 마지막 장(실제 결과가 나오는 카드)의 구간이 시작되면, 그제서야 이번 턴의 결과 배너(뻑! 등)를
-      // 큐에 올린다 — "한장 더~"가 먼저 다 보인 뒤 이어서 결과 배너가 뜸(AnimApplyStageStart에서 미룸)
-      if (LWinIdx = High(FAnimDrawn)) and (FAnimStage = FEffectStage) then
-      begin
-        CollectTurnEffects;
-      end;
-    end;
-  end;
-
-  if FAnimT >= 1 then
-  begin
-    AnimApplyStageEnd(FAnimStage);
-    AnimAdvanceStage;
-  end;
-
-  Repaint;
-end;
-
-procedure TGostopBoard.FinishAnimation;
-begin
-  FAnimTimer.Enabled := False;
-  FAnimStage := 0;
-  FreeAndNil(FDisplay);
-
-  var LDone := FAnimDone;
-  FAnimDone := nil;
-  if Assigned(LDone) then
-  begin
-    LDone();
-  end;
-end;
-
-procedure TGostopBoard.DrawFlyerCard(const ACenter: TPointF; const AAssetId: string; const AFlip: Boolean;
-  const AProgress: Single; const ASquashY: Single);
-begin
-  var CS := CardSize;
-  var LScaleX := 1.0;
-  var LShowBack := False;
-  if AFlip then
-  begin
-    LScaleX := Abs(1 - 2 * AProgress);   // 1→0→1: 중간에 얇아졌다가 다시 펴짐
-    LShowBack := AProgress < 0.5;         // 전반부는 뒷면, 후반부는 앞면
-  end;
-
-  var LW := CS.Width * LScaleX;
-  var LH := CS.Height * ASquashY;   // 착지 임팩트: 도착 막바지에 살짝 눌렸다 펴짐
-  var LR := RectF(ACenter.X - LW / 2, ACenter.Y - LH / 2, ACenter.X + LW / 2, ACenter.Y + LH / 2);
-  if LShowBack then
-  begin
-    DrawBack(LR);
-  end
-  else
-  begin
-    DrawFront(LR, AAssetId);
-  end;
-end;
-
-procedure TGostopBoard.DrawFlyers;
-begin
-  // 먹기 직전 짝 위에 얹혀 대기 중인 카드(뒤집기·멈춤 단계에서 표시) — 살짝 기울여 얹음
-  if (FAnimStage = 2) or (FAnimStage = 3) then
-  begin
-    var CS := CardSize;
-    for var I := 0 to High(FRestCards) do
-    begin
-      DrawCardRotated(FRestPts[I].X, FRestPts[I].Y, CS.Width, CS.Height, 10, FRestCards[I].AssetId, False);
-    end;
-  end;
-
-  // 손으로 쥔 패를 내려치는 느낌: 초반에 빠르게 튀어나가 감속(ease-out cubic) + 이동 중 살짝
-  // 떠오르는 아치(사인 곡선, 이동거리에 비례해 최대 높이 제한) + 도착 막바지 착지 스쿼시
-  var LT := FAnimT;
-  var LEase := 1 - (1 - LT) * (1 - LT) * (1 - LT);   // ease-out cubic
-
-  var LSquash := 1.0;
-  if LT > 0.82 then
-  begin
-    var LK := (LT - 0.82) / 0.18;
-    LSquash := 1 - 0.16 * Sin(LK * Pi);   // 눌렸다(중간) 다시 펴짐(끝)
-  end;
-
-  var LCards: TArray<THwatuCard>;
-  var LFlip := False;
-  case FAnimStage of
-    1:
-      begin
-        LCards := FAnimPlayed;
-      end;
-    2:
-      begin
-        LCards := FAnimDrawn;
-        LFlip := True;
-      end;
-    4:
-      begin
-        LCards := FAnimCaptured;
-      end;
-  else
-    begin
-      Exit;
-    end;
-  end;
-
-  // 뻑 더미를 뺏기와 함께 먹는 경우(먹기 단계 + 뺏은 피 있음): 뺏은 피는 먼저 싼 무더기 자리로
-  // 모이고(전반부), 그 다음 손패·바닥패와 함께 한꺼번에 내 자리로 날아간다(후반부) — 2단 비행
-  var LTwoLeg := (FAnimStage = 4) and (FAnimStealCount > 0);
-
-  // 뒤집었는데 보너스패(조커)라 다시 뒤집은 경우: 뒷패 여러 장이 한 번에 뒤집힌다.
-  // 동시에 겹쳐 날아가면 몇 장이 어떻게 나왔는지 구분이 안 되므로, 순서대로 하나씩 뒤집혀 보이게
-  // 카드별 구간(뒤집기+보너스면 정지시간 포함)을 나눠 쓴다(아직 차례가 안 된 카드는 그리지 않음).
-  var LMultiDraw := (FAnimStage = 2) and (Length(FAnimDrawn) > 1);
-  var LDrawWinStart, LDrawFlyEnd, LDrawWinEnd: TArray<Single>;
-  if LMultiDraw then
-  begin
-    var LDummyMs: Single;
-    ComputeDrawWindows(LDrawWinStart, LDrawFlyEnd, LDrawWinEnd, LDummyMs);
-  end;
-
-  // 각 카드가 출발점에서 제자리(타깃)로, 직선이 아니라 아치를 그리며 날아감
-  for var I := 0 to High(LCards) do
-  begin
-    if (I > High(FFlySources)) or (I > High(FFlyTargets)) then
-    begin
-      Break;
-    end;
-
-    var LSrc := FFlySources[I];
-    var LDst := FFlyTargets[I];
-    var LLocalT := LT;
-    var LLocalEase := LEase;
-
-    if LMultiDraw and (I <= High(LDrawWinStart)) then
-    begin
-      if LT < LDrawWinStart[I] then
-      begin
-        Continue;   // 아직 이 카드 차례가 아님 — 뒷패에 남아있는 것처럼 그리지 않음
-      end;
-
-      // 구간 내에서: 앞부분(WinStart~FlyEnd)은 실제 날아가는 구간, 나머지(~WinEnd)는 착지 후
-      // 그대로 멈춰 있는 정지시간(보너스패일 때만 존재 — 안내를 읽을 시간)
-      if LT >= LDrawFlyEnd[I] then
-      begin
-        LLocalT := 1;
-      end
-      else
-      begin
-        LLocalT := (LT - LDrawWinStart[I]) / (LDrawFlyEnd[I] - LDrawWinStart[I]);
-      end;
-
-      LLocalEase := 1 - (1 - LLocalT) * (1 - LLocalT) * (1 - LLocalT);   // ease-out cubic
-    end;
-
-    if LTwoLeg and (I <= High(FFlyIsPi)) then
-    begin
-      if FFlyIsPi[I] then
-      begin
-        // 뺏은 피: 1구간(상대 자리 → 싼 무더기 자리), 2구간(싼 무더기 자리 → 내 자리)
-        if LT < 0.5 then
-        begin
-          LDst := FCaptureConvergePt;
-          LLocalT := LT / 0.5;
-        end
-        else
-        begin
-          LSrc := FCaptureConvergePt;
-          LLocalT := (LT - 0.5) / 0.5;
-        end;
-      end
-      else
-      begin
-        // 손패·바닥패 등: 전반부는 싼 무더기 자리에서 대기하다 후반부에 다 같이 이동
-        if LT < 0.5 then
-        begin
-          LDst := LSrc;
-          LLocalT := 0;
-        end
-        else
-        begin
-          LLocalT := (LT - 0.5) / 0.5;
-        end;
-      end;
-
-      LLocalEase := 1 - (1 - LLocalT) * (1 - LLocalT) * (1 - LLocalT);   // ease-out cubic
-    end;
-
-    var LDX := LDst.X - LSrc.X;
-    var LDY := LDst.Y - LSrc.Y;
-    var LDist := Sqrt(LDX * LDX + LDY * LDY);
-    var LArcH := Min(70.0, LDist * 0.14);
-    var LArc := Sin(LLocalT * Pi) * LArcH;
-
-    var LP := PointF(LSrc.X + LDX * LLocalEase, LSrc.Y + LDY * LLocalEase - LArc);
-    DrawFlyerCard(LP, LCards[I].AssetId, LFlip, LLocalEase, LSquash);
-  end;
-end;
+// 턴 애니 본문(단계 전개·타이밍·플라이어 렌더)은 Gostop.Board.TurnAnim(TTurnAnimation)으로 이동.
 
 procedure TGostopBoard.EnterFlipChoice;
 begin
   var LOpts := FEngine.FlipChoiceOptions;
-  FFlipOptAssets[0] := LOpts[0].AssetId;
-  FFlipOptAssets[1] := LOpts[1].AssetId;
-  FFlipChoosing := True;
+  FChoice.FlipAssets[0] := LOpts[0].AssetId;
+  FChoice.FlipAssets[1] := LOpts[1].AssetId;
+  FChoice.FlipActive := True;
   FStatus := '뒤집은 패로 가져갈 바닥패를 선택하세요';
   Repaint;
   if Assigned(FOnStateChanged) then
@@ -7279,7 +5871,7 @@ end;
 
 procedure TGostopBoard.PlayChosen(const AHandIndex: Integer; const AFloorChoice: Integer);
 begin
-  FChoosing := False;
+  FChoice.FloorActive := False;
   FHoverHand := -1;
   FTurnEvents.Clear;
   FEngine.FlipChoiceEnabled := True;   // 사람 차례 → 뒤집기 선택 허용
@@ -7320,7 +5912,7 @@ begin
   end;
 
   // 기리(말번 커팅): 카드 클릭=그 위치 컷 / 퉁=그대로
-  if FGiriPhase then
+  if FGiriRite.Active then
   begin
     MouseDownGiri(LPoint);
     Exit;
@@ -7375,7 +5967,7 @@ begin
   end;
 
   // 애니메이션 진행 중엔 그 외 입력 무시(턴 애니·딜 애니·오링 좌석 교체 애니)
-  if Assigned(FDisplay) or FDealing or FShuffling or FReplacing then
+  if Assigned(FTurnAnim) or FDealing or FShuffling or FReplacing then
   begin
     Exit;
   end;
@@ -7387,7 +5979,7 @@ begin
   end;
 
   // 타이틀 메뉴(게임 없음): 대전 시작/설정/종료 (선 뽑기·4인 협상 중엔 제외)
-  if (FGame = nil) and (not FSeonPicking) and (not FNegotiating) then
+  if (FGame = nil) and (not FSeonPick.Active) and (not FNegotiating) then
   begin
     MouseDownTitleArea(LPoint);
     Exit;
@@ -7401,7 +5993,7 @@ begin
   end;
 
   // 내 아바타 클릭 → 아바타 선택 열기(게임 화면에서, 관전 모드 제외)
-  if (FGame <> nil) and (not FSeonPicking) and (not FSpectator) and Assigned(FRoster.Pool) and (FRoster.Pool.Count > 0)
+  if (FGame <> nil) and (not FSeonPick.Active) and (not FSpectator) and Assigned(FRoster.Pool) and (FRoster.Pool.Count > 0)
     and FMyAvatarRect.Contains(LPoint) then
   begin
     TGostopAudio.Instance.Play('ui_click');
@@ -7411,7 +6003,7 @@ begin
   end;
 
   // 선 뽑기: 내 카드를 클릭해 뒤집기
-  if FSeonPicking then
+  if FSeonPick.Active then
   begin
     MouseDownSeonPick(LPoint);
     Exit;
@@ -7437,7 +6029,7 @@ begin
   end;
 
   // 뒤집기 선택 대기: 강조된 후보(바닥 2장) 중 하나를 클릭하면 그 패로 확정
-  if FFlipChoosing and (FGame <> nil) and (FGame.Phase = gpAwaitingFlipChoice) then
+  if FChoice.FlipActive and (FGame <> nil) and (FGame.Phase = gpAwaitingFlipChoice) then
   begin
     MouseDownFlipChoice(LPoint);
     Exit;
@@ -7456,7 +6048,7 @@ begin
   end;
 
   // 선택 모드: 강조된 후보(바닥 같은 월) 클릭
-  if FChoosing then
+  if FChoice.FloorActive then
   begin
     MouseDownFloorChoice(LPoint);
     Exit;
@@ -7475,7 +6067,7 @@ begin
   end;
 
   // 이미 결정 연출(모으기·가르기)이 진행 중이면 추가 클릭 무시
-  if FGiriClosing or FGiriSplitting then
+  if not FGiriRite.CanAcceptClick then
   begin
     Exit;
   end;
@@ -7483,7 +6075,7 @@ begin
   if FBtnTung.Contains(LPoint) then
   begin
     TGostopAudio.Instance.Play('ui_click');
-    BeginGiriClose(-1);
+    FGiriRite.HumanChoose(-1);   // 퉁(컷 안 함)
     Exit;
   end;
 
@@ -7493,7 +6085,7 @@ begin
     if FGiriRects[K].Contains(LPoint) then
     begin
       TGostopAudio.Instance.Play('ui_click');
-      BeginGiriClose(K);
+      FGiriRite.HumanChoose(K);
       Exit;
     end;
   end;
@@ -7629,16 +6221,15 @@ end;
 
 procedure TGostopBoard.MouseDownSeonPick(const LPoint: TPointF);
 begin
-  if (FSeonStep = seReveal) and FSeonHasCard[spBottom] and (not FSeonRevealed[spBottom])
-    and FSeonRect[spBottom].Contains(LPoint) then
+  if FSeonPick.CanHumanReveal and FSeonRect[spBottom].Contains(LPoint) then
   begin
-    SeonRevealPos(spBottom);
+    FSeonPick.RevealHuman;
   end;
 end;
 
 procedure TGostopBoard.MouseDownBonusDraw(const LPoint: TPointF);
 begin
-  if (FGame.Current = FHumanIndex) and (not FPickActive) then
+  if (FGame.Current = FHumanIndex) and (not Assigned(FPickAnim)) then
   begin
     for var K := FBonusRects.Count - 1 downto 0 do
     begin
@@ -7656,18 +6247,24 @@ procedure TGostopBoard.MouseDownFlipChoice(const LPoint: TPointF);
 begin
   for var K := 0 to FFloorRects.Count - 1 do
   begin
+    // 애니 직후 스테일 rect 방어 — 자매 함수(MouseDownFloorChoice)와 동일한 인덱스 가드
     var LRealFloor := FFloorIndexMap[K];
+    if (LRealFloor < 0) or (LRealFloor >= FGame.Floor.Count) then
+    begin
+      Continue;
+    end;
+
     var LAsset := FGame.Floor[LRealFloor].AssetId;
-    if ((LAsset = FFlipOptAssets[0]) or (LAsset = FFlipOptAssets[1])) and FFloorRects[K].Contains(LPoint) then
+    if ((LAsset = FChoice.FlipAssets[0]) or (LAsset = FChoice.FlipAssets[1])) and FFloorRects[K].Contains(LPoint) then
     begin
       var LOrd := 0;
-      if LAsset = FFlipOptAssets[1] then
+      if LAsset = FChoice.FlipAssets[1] then
       begin
         LOrd := 1;
       end;
 
       TGostopAudio.Instance.Play('ui_click');
-      FFlipChoosing := False;
+      FChoice.FlipActive := False;
       FTurnEvents.Clear;
       var LBefore := FGame.Clone;
       FAwaitingGoStop := FEngine.ResolveFlipChoice(LOrd);
@@ -7701,10 +6298,10 @@ begin
   begin
     var LRealFloor := FFloorIndexMap[K];
     if (LRealFloor >= 0) and (LRealFloor < FGame.Floor.Count) and
-      (FGame.Floor[LRealFloor].Month = FChooseMonth) and FFloorRects[K].Contains(LPoint) then
+      (FGame.Floor[LRealFloor].Month = FChoice.Month) and FFloorRects[K].Contains(LPoint) then
     begin
       TGostopAudio.Instance.Play('ui_click');
-      PlayChosen(FChooseHandIndex, FloorMatchOrdinal(LRealFloor, FChooseMonth));
+      PlayChosen(FChoice.HandIndex, FloorMatchOrdinal(LRealFloor, FChoice.Month));
       Exit;
     end;
   end;
@@ -7738,7 +6335,7 @@ begin
 
       if (LCard.Kind <> hkBonus) and (LHandMonthCount >= 3) and FEngine.CanBomb(LMonth) then
       begin
-        FChoosing := False;
+        FChoice.FloorActive := False;
         FHoverHand := -1;
         FTurnEvents.Clear;
         var LBefore := FGame.Clone;
@@ -7778,9 +6375,9 @@ begin
       if (LMatchCount = 2) and (LK0 <> LK1) and (LCard.Kind <> hkBonus) and (not FGame.BbeokCreator.ContainsKey(LMonth)) then
       begin
         TGostopAudio.Instance.Play('ui_select');
-        FChoosing := True;
-        FChooseHandIndex := LRealIdx;
-        FChooseMonth := LMonth;
+        FChoice.FloorActive := True;
+        FChoice.HandIndex := LRealIdx;
+        FChoice.Month := LMonth;
         FStatus := '가져갈 바닥패를 선택하세요(노란 테두리)';
         Repaint;
         if Assigned(FOnStateChanged) then
@@ -7817,7 +6414,15 @@ procedure TGostopBoard.MouseMove(Shift: TShiftState; X, Y: Single);
 begin
   inherited;
   FMousePos := PointF(X, Y);
-  Repaint;   // 버튼 호버 효과 실시간 반영
+
+  // 마우스 이동마다 무조건 다시 그리지 않는다 — 정지 화면에서도 매 프레임 전체 장면을 재렌더하던
+  // 것을, 호버 대상 rect 가 바뀔 때만 다시 그리도록 제한(버튼 호버 효과는 그대로 유지)
+  var LZone := HotZoneAt(FMousePos);
+  if LZone <> FLastHotZone then
+  begin
+    FLastHotZone := LZone;
+    Repaint;
+  end;
 
   // 슬라이더 드래그
   if FVolDragging then
@@ -7833,7 +6438,7 @@ begin
   end;
 
   var LNew := -1;
-  if (FGame <> nil) and (not Assigned(FDisplay)) and (FGame.Phase = gpPlaying) and (FGame.Current = FHumanIndex) and (not FChoosing) then
+  if (FGame <> nil) and (not Assigned(FTurnAnim)) and (FGame.Phase = gpPlaying) and (FGame.Current = FHumanIndex) and (not FChoice.FloorActive) then
   begin
     var LPoint := PointF(X, Y);
     for var K := FHandRects.Count - 1 downto 0 do
@@ -7859,8 +6464,8 @@ begin
 
   // 보너스패 뒷패 뽑기: 사람 차례에 펼쳐진 패 위 호버 추적(손패 호버와 동일한 방식)
   var LNewBonus := -1;
-  if (FGame <> nil) and (not Assigned(FDisplay)) and (FGame.Phase = gpAwaitingBonusDraw)
-    and (FGame.Current = FHumanIndex) and (not FPickActive) then
+  if (FGame <> nil) and (not Assigned(FTurnAnim)) and (FGame.Phase = gpAwaitingBonusDraw)
+    and (FGame.Current = FHumanIndex) and (not Assigned(FPickAnim)) then
   begin
     var LPoint := PointF(X, Y);
     for var K := FBonusRects.Count - 1 downto 0 do
@@ -7885,8 +6490,8 @@ begin
   end;
 
   // 기리: 사람이 말번일 때만 마우스로 호버 추적(보너스 뽑기와 동일한 방식). AI/관전 차례의 호버는
-  // GiriAiTimerTick이 훑어보기 연출로 직접 제어하므로, 사람 마우스 이동으로 건드리지 않는다
-  if FGiriPhase and (not FSpectator) and (MalbeonPos = spBottom) and (not FGiriClosing) and (not FGiriSplitting) then
+  // 컨트롤러가 훑어보기 연출로 직접 제어하므로, 사람 마우스 이동으로 건드리지 않는다
+  if FGiriRite.CanAcceptClick and (not FSpectator) and (MalbeonPos = spBottom) then
   begin
     var LNewGiri := -1;
     var LPoint := PointF(X, Y);
@@ -7899,14 +6504,14 @@ begin
       end;
     end;
 
-    if LNewGiri <> FHoverGiri then
+    if LNewGiri <> FGiriRite.HoverIndex then
     begin
       if LNewGiri >= 0 then
       begin
         TGostopAudio.Instance.Play('ui_hover');
       end;
 
-      FHoverGiri := LNewGiri;
+      FGiriRite.HoverIndex := LNewGiri;
       Repaint;
     end;
   end;
@@ -7919,25 +6524,11 @@ begin
   FMouseDown := False;
   FVolDragging := False;
   FSpdDragging := False;
-  if FHoverHand <> -1 then
-  begin
-    FHoverHand := -1;
-    Repaint;
-  end;
-
-  if FHoverBonus <> -1 then
-  begin
-    FHoverBonus := -1;
-    Repaint;
-  end;
-
-  if FHoverGiri <> -1 then
-  begin
-    FHoverGiri := -1;
-    Repaint;
-  end;
-
-  Repaint;   // 버튼 호버 해제 반영
+  FHoverHand := -1;
+  FHoverBonus := -1;
+  FGiriRite.HoverIndex := -1;
+  FLastHotZone := TRectF.Empty;
+  Repaint;   // 버튼·손패 호버 해제 반영(개별 조건부 Repaint 는 이 한 번으로 충분)
 end;
 {$ENDREGION}
 

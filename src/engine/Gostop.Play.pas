@@ -485,7 +485,7 @@ end;
 
 function TGameState.CurrentPlayer: TPlayer;
 begin
-  Result := FPlayers[FCurrent];
+  Result := Player(FCurrent);   // 범위 검증 경유 — 어긋난 인덱스는 조용한 오동작 대신 EHwatuError
 end;
 
 function TGameState.PlayerCount: Integer;

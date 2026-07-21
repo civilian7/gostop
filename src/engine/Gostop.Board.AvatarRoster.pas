@@ -125,12 +125,18 @@ begin
   TArray.Sort<string>(LFiles);
   for var LFile in LFiles do
   begin
+    var LBmp: TBitmap;
     try
-      FPool.Add(TBitmap.CreateFromFile(LFile));
+      LBmp := TBitmap.CreateFromFile(LFile);
     except
-      // 손상/열기 실패 파일은 건너뜀(풀에서 제외)
-      Continue;
+      // 손상/열기 실패 파일을 건너뛰면 이후 항목의 풀 인덱스가 한 칸씩 밀려 "파일 순서 =
+      // characters.json 인덱스" 불변식이 깨진다(다른 캐릭터의 표정 이미지가 매칭됨).
+      // 빈 비트맵을 자리에 넣어 인덱스를 보존한다 — 해당 캐릭터만 빈 아바타로 표시될 뿐 매칭은 유지
+      LBmp := TBitmap.Create(1, 1);
+      LBmp.Clear(0);
     end;
+
+    FPool.Add(LBmp);
 
     // 파일 순서 = characters.json 인덱스 순서(프로젝트 불변식) → 같은 인덱스로 상태 이미지 매칭
     var LIdx := FPool.Count - 1;
@@ -158,12 +164,16 @@ begin
   TArray.Sort<string>(LFiles);
   for var LFile in LFiles do
   begin
+    var LBmp: TBitmap;
     try
-      FSkillPool.Add(TBitmap.CreateFromFile(LFile));
+      LBmp := TBitmap.CreateFromFile(LFile);
     except
-      // 손상/열기 실패 파일은 건너뜀(풀에서 제외)
-      Continue;
+      // 파일 순서 = 난이도 인덱스 — 건너뛰면 이후 난이도 아이콘이 밀리므로 빈 비트맵으로 자리 보존
+      LBmp := TBitmap.Create(1, 1);
+      LBmp.Clear(0);
     end;
+
+    FSkillPool.Add(LBmp);
   end;
 end;
 

@@ -1,4 +1,4 @@
-﻿unit Gostop.Board.Dialog;
+﻿unit Gostop.Board.DialogFrame;
 
 // 다이얼로그 공통 프레임(옻칠 목함 느낌 + 팝인 스케일). 게임 상태에 의존하지 않고 Canvas·화면 rect·
 // 제목·팝인 진행도만 받아 그린다 — 순수 렌더. 팝인 상태 추적(어느 다이얼로그가 열렸는지, 진행도)은

@@ -5,7 +5,7 @@ unit Gostop.Board.CapturedFan;
 // (FGame 등)에 의존하지 않고 카드 리스트·좌석·카드크기·보드크기만 값으로 받는다. 카드 렌더는
 // TCardFaceRender, 배지는 TOverlayRender, 좌석 기하는 TBoardLayout 에 위임한다.
 //
-// 카드 정렬 키(CardSortKey)는 손패 정렬(보드의 SortedIndices)과 획득패 정렬(여기 SortIndexList)이
+// 카드 정렬 키(CardSortKey)는 손패 정렬(보드의 SortedIndices)과 획득패 정렬(여기 Sequence)이
 // 공유하는 THwatuCard 도메인 순수 함수라 여기 interface 로 노출한다 — 보드가 uses 로 참조한다.
 
 interface
@@ -165,23 +165,6 @@ begin
   end;
 end;
 
-procedure SortIndexList(const AList: TList<THwatuCard>; const AIndices: TList<Integer>);
-begin
-  for var I := 1 to AIndices.Count - 1 do
-  begin
-    var LIdx := AIndices[I];
-    var LKey := CardSortKey(AList[LIdx]);
-    var J := I - 1;
-    while (J >= 0) and (CardSortKey(AList[AIndices[J]]) > LKey) do
-    begin
-      AIndices[J + 1] := AIndices[J];
-      Dec(J);
-    end;
-
-    AIndices[J + 1] := LIdx;
-  end;
-end;
-
 {$REGION 'TCapturedFanRender'}
 class function TCapturedFanRender.BadgeSize(const ACardSize: TSizeF): TSizeF;
 begin
@@ -269,27 +252,33 @@ end;
 
 class function TCapturedFanRender.Sequence(const APile: TList<THwatuCard>; const AGukjinAsPi: Boolean): TArray<Integer>;
 begin
-  Result := nil;
-  for var G := 0 to 3 do
-  begin
-    var LGi := TList<Integer>.Create;
-    try
-      for var I := 0 to APile.Count - 1 do
-      begin
-        if CapturedGroup(APile[I], AGukjinAsPi) = G then
-        begin
-          LGi.Add(I);
-        end;
-      end;
+  // 매 프레임(자리당) 호출되는 경로 — 그룹별 임시 리스트 4개와 원소당 배열 재할당(O(n²) append) 대신
+  // 단일 패스 + 제자리 삽입정렬로 처리한다(보드의 SortedIndices 와 같은 관용구).
+  // 정렬 키를 (그룹, 카드 정렬 키) 합성으로 만들면 그룹별 분류와 그룹 내 정렬이 한 번에 된다.
+  var LN := APile.Count;
+  SetLength(Result, LN);
 
-      SortIndexList(APile, LGi);
-      for var K := 0 to LGi.Count - 1 do
-      begin
-        Result := Result + [LGi[K]];
-      end;
-    finally
-      LGi.Free;
+  var LKeys: TArray<Integer>;
+  SetLength(LKeys, LN);
+  for var I := 0 to LN - 1 do
+  begin
+    Result[I] := I;
+    // CardSortKey 최댓값(13*100+4*10+순번)은 10000 미만 — 그룹을 상위 자리에 두면 그룹 우선 정렬
+    LKeys[I] := CapturedGroup(APile[I], AGukjinAsPi) * 10000 + CardSortKey(APile[I]);
+  end;
+
+  for var I := 1 to LN - 1 do
+  begin
+    var LIdx := Result[I];
+    var LKey := LKeys[LIdx];
+    var J := I - 1;
+    while (J >= 0) and (LKeys[Result[J]] > LKey) do
+    begin
+      Result[J + 1] := Result[J];
+      Dec(J);
     end;
+
+    Result[J + 1] := LIdx;
   end;
 end;
 

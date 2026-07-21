@@ -271,27 +271,37 @@ begin
   // 배속을 여기서 한 번 곱해 전달하면 각 애니는 순수 진행만 신경 쓰면 된다
   var LDelta: Single := LElapsedMs * LSpeed;
 
-  // 완료 콜백은 순회를 마친 뒤 일괄 호출한다 — 콜백(새 판 시작 등)이 Clear/Add 로 FAnims 를
-  // 재진입 변형해도 순회 중 인덱스가 어긋나지 않도록(범위 예외 방지)
-  var LCallbacks: TArray<TProc>;
+  // 완료 애니는 즉시 해제하지 않고 목록에서만 뺀다(Extract) — 같은 틱의 후속 Update/조회
+  // (예: 흔들기 완료 직후 턴 애니 스테이지 전환이 ShakeOffsetX 를 경유해 완료된 shake 를 읽는 경로)가
+  // 보드 참조 필드를 통해 이 객체에 닿아도 안전하도록, 해제는 완료 콜백까지 끝난 뒤로 미룬다.
+  // 콜백도 순회 밖에서 일괄 호출한다 — 콜백(새 판 시작 등)이 Clear/Add 로 FAnims 를 재진입
+  // 변형해도 순회 인덱스가 어긋나지 않도록(범위 예외 방지).
+  var LDoneAnims: TArray<TBoardAnimation>;
   for var I := FAnims.Count - 1 downto 0 do
   begin
     var LAnim := FAnims[I];
     LAnim.Update(LDelta);
     if LAnim.Done then
     begin
-      if Assigned(LAnim.OnDone) then
-      begin
-        LCallbacks := LCallbacks + [LAnim.OnDone];
-      end;
-
-      FAnims.Delete(I);   // OwnsObjects → 애니 객체 해제
+      FAnims.Extract(LAnim);   // 소유권만 회수(해제 안 함) — Extract 는 OwnsObjects 를 우회한다
+      LDoneAnims := LDoneAnims + [LAnim];
     end;
   end;
 
-  for var LCallback in LCallbacks do
+  // 완료 콜백 일괄 호출. 보드 OnDone 규약: 첫 줄에서 자기 참조 필드를 nil 한 뒤 후속 흐름을 잇는다
+  for var LAnim in LDoneAnims do
   begin
-    LCallback();   // 정산창 진행 등 후속 흐름(해제된 애니를 참조하지 않는다)
+    if Assigned(LAnim.OnDone) then
+    begin
+      LAnim.OnDone();
+    end;
+  end;
+
+  // 이제야 해제 — 콜백 시점까지 객체가 유효했으므로 틱 내 댕글링 창이 없다.
+  // (콜백이 FAnimMgr.Clear 를 불러도 완료 애니는 이미 목록 밖이라 이중 해제 없음)
+  for var LAnim in LDoneAnims do
+  begin
+    LAnim.Free;
   end;
 
   FHost.RequestRepaint;

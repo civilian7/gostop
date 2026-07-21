@@ -6,7 +6,7 @@
 // RState 로 Display 를 읽어 판을 그린다 — 표시용 상태 조작이 이 클래스 안에 캡슐화된다.
 // 진행 클록은 애니 매니저(TAnimationManager)가 공급하고(배속·일시정지 규약 공유), 플라이어 렌더는
 // z-순서(판 요소 위·팝업 아래) 유지를 위해 보드가 자기 렌더 경로에서 DrawFlyers 를 부른다(Draw 는 no-op).
-// 바닥 레이아웃·좌석 앵커·효과 배너 문구는 보드 소유라 ITurnAnimHost 로 좁게 위임받는다.
+// 바닥 레이아웃·좌석 앵커·효과 배너 문구는 보드 소유라 IGostopBoard(확장 표면)로 위임받는다.
 
 interface
 
@@ -59,7 +59,7 @@ type
     function  FloorMonthCenter(const AMonth: Integer): TPointF;
     function  IsCapturedAsset(const AAssetId: string): Boolean;
   protected
-    /// <summary>호스트 연결 후: 확장 표면(ITurnAnimHost) 획득 + 뒷패 출발점 계산 + 첫 단계 진입.</summary>
+    /// <summary>호스트 연결 후: 확장 표면(IGostopBoard) 획득 + 뒷패 출발점 계산 + 첫 단계 진입.</summary>
     procedure Started; override;
   public
     destructor Destroy; override;
@@ -276,8 +276,12 @@ end;
 procedure TTurnAnimation.Started;
 begin
   inherited;
-  // 매니저는 좁은 IAnimationHost 로 주입한다 — 보드 확장 표면(IGostopBoard)은 질의로 얻는다
-  Assert(Supports(FHost, IGostopBoard, FTurnHost), '턴 애니 호스트는 IGostopBoard 를 구현해야 합니다');
+  // 매니저는 좁은 IAnimationHost 로 주입한다 — 보드 확장 표면(IGostopBoard)은 질의로 얻는다.
+  // 획득은 필수 부작용이므로 Assert 인자에 넣지 않는다({$C-} 빌드에서 Supports 가 통째로 빠지면 nil AV)
+  if not Supports(FHost, IGostopBoard, FTurnHost) then
+  begin
+    raise EInvalidOpException.Create('턴 애니 호스트는 IGostopBoard 를 구현해야 합니다');
+  end;
 
   // 뒷패 위치: 중앙 오른쪽
   var LC := FHost.CenterRegion;

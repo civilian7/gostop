@@ -6,7 +6,7 @@ interface
 uses
   System.Types,
   System.UITypes,
-  FMX.Types,
+  FMX.Types,      // TCorner(4모서리 지정 오버로드 시그니처)에 필요 — interface 잔류
   FMX.Graphics;
 {$ENDREGION}
 

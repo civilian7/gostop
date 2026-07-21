@@ -135,7 +135,6 @@ type
 
     // 대전 설정 — 슬롯머신 연출로 AI 배정, 관전 모드. 자기완결 다이얼로그(Gostop.Board.Dialog.MatchSetup).
     // 슬롯 스핀·배정·시작 로직은 보드 유지, 표시 행·관전 상태는 라이브 접근자로 다이얼로그에 전달.
-    FMatchSetupOpen: Boolean;                    // 대전 설정 진행 중(슬롯 타이머 게이트)
     FMatchSetupDlg: TMatchSetupDialog;
     FSetupCount: Integer;                        // 시작할 인원(2/3/4)
     FSetupHumanRow: Integer;                     // 내 시트 행(0-기반), -1 = 관전(전원 AI)
@@ -214,7 +213,7 @@ type
     FReplacing: Boolean;   // 등장 연출 진행 중(입력 차단·게임오버 억제 가드)
 
     // 딜 전 의식(기리·선 뽑기) — 상태 머신·타이머는 Gostop.Board.Controller.SeonGiri 컨트롤러가 소유(보드 소유·해제).
-    // 보드에는 렌더 히트 rect 만 남는다(TFanPicker/DrawSeonPick 이 채우고 MouseDown 이 소비).
+    // 보드에는 렌더 히트 rect 만 남는다(TFanPickerRender/DrawSeonPick 이 채우고 MouseDown 이 소비).
     FGiriRite: TGiriRite;                          // 기리(딜 전 말번 커팅) 컨트롤러
     FGiriRects: TList<TRectF>;                     // 기리 카드 클릭 영역
     FBtnTung: TRectF;                              // 퉁(컷 안 함) 버튼
@@ -879,6 +878,7 @@ begin
   begin
     FMatchSetupDlg.Visible := False;
   end;
+  FSlot.Stop;   // 다이얼로그가 닫혔는데 릴 타이머만 남는 잔상 방지
 
   FHoverHand := -1;
   FHoverBonus := -1;
@@ -1019,7 +1019,7 @@ end;
 // 기리/보너스 뽑기 다이얼로그 공통 지오메트리. 기리(딜 전 전체 덱 커팅)가 항상 최대 장수 케이스이므로
 // 그 기준으로 카드 크기·부채각·패널 폭을 고정해 두고, 장수가 적은 보너스 뽑기도 그대로 재사용한다.
 // 그러면 장수가 적을 때 카드가 커지거나 배치가 흔들리지 않고, 남는 공간만 좌우로 비워진 채 가운데 정렬된다.
-// 부채꼴 오버레이(기리·보너스뽑기) 공용 레이아웃 — 덱 옵션의 참조 장수를 뽑아 TFanPicker 에 위임.
+// 부채꼴 오버레이(기리·보너스뽑기) 공용 레이아웃 — 덱 옵션의 참조 장수를 뽑아 TFanPickerRender 에 위임.
 // 실제 수치 계산·패널 폭은 Gostop.Board.Render.FanPicker 가 소유한다.
 function TGostopBoard.FanGeometry: TFanGeometry;
 begin
@@ -1030,11 +1030,11 @@ begin
     LRefCount := LRefCount + LOpt.BonusCount;
   end;
 
-  Result := TFanPicker.Geometry(CardSize, Width, LRefCount);
+  Result := TFanPickerRender.Geometry(CardSize, Width, LRefCount);
 end;
 
 // 기리 화면: 말번(커팅 권리자) 아바타 + 셔플된 뒷패 부채꼴. 카드 클릭=그 위치 컷, 퉁=그대로.
-// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPicker.Draw)로 분리됨 — 여기서는 애니 상태를 모델로 뽑아
+// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPickerRender.Draw)로 분리됨 — 여기서는 애니 상태를 모델로 뽑아
 // 넘기고, 카드 클릭 판정 rect(FGiriRects)와 퉁 버튼 rect(FBtnTung)를 돌려받는다.
 procedure TGostopBoard.DrawGiri;
 begin
@@ -1063,7 +1063,7 @@ begin
   LModel.PendingCut := FGiriRite.PendingCut;
   LModel.ClosePt := FGiriRite.ClosePt;
 
-  TFanPicker.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FGiriRects, FBtnTung);
+  TFanPickerRender.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FGiriRects, FBtnTung);
 
   EndStdDialog;
 end;
@@ -1461,7 +1461,7 @@ end;
 
 // 보너스 뽑기 오버레이: 현재 차례 플레이어 아바타 + 남은 뒷패 부채꼴(클릭 선택). 집은 카드는 자리로
 // 비행한다(비행 목적지=SeatCardArea 는 패널 밖이라 여전히 보드가 좌표를 계산해 모델로 넘긴다).
-// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPicker.Draw)로 분리됨(기리와 동일 레이아웃 공유).
+// 렌더 본문은 Gostop.Board.Render.FanPicker(TFanPickerRender.Draw)로 분리됨(기리와 동일 레이아웃 공유).
 procedure TGostopBoard.DrawBonusDraw;
 begin
   FBonusRects.Clear;
@@ -1495,7 +1495,7 @@ begin
   LModel.FlyTo := FPickTo;
 
   var LTung: TRectF;   // 보너스에는 퉁 버튼이 없어 사용하지 않음
-  TFanPicker.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FBonusRects, LTung);
+  TFanPickerRender.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FBonusRects, LTung);
 
   EndStdDialog;
 end;
@@ -3467,7 +3467,6 @@ begin
   LoadAvatarPool;
   FSetupHumanRow := FSetupCount - 1;   // 마지막 시트가 나(관전 모드로 전원 AI 가능)
   FSlot.Clear;
-  FMatchSetupOpen := True;
   ShowMatchSetupDialog;
   FSlot.Spin(FSetupCount, FSetupHumanRow);
 end;
@@ -3517,7 +3516,6 @@ begin
     begin
       FMatchSetupDlg.Visible := False;
       FSlot.Stop;
-      FMatchSetupOpen := False;
       Repaint;
     end;
 
@@ -3601,7 +3599,6 @@ begin
     end;
   end;
 
-  FMatchSetupOpen := False;
   NewGame(FSetupCount, FConfig.AiSkill);
 end;
 
@@ -5017,7 +5014,7 @@ begin
 end;
 
 
-// 큐·페이싱 본문은 TEffectBanner(중첩 클래스)로 이관 — 위임 래퍼(ITurnAnimHost 계약 유지)
+// 큐·페이싱 본문은 TEffectBanner(Gostop.Board.Controller.EffectBanner)로 이관 — IGostopBoard 계약 유지 위임 래퍼
 procedure TGostopBoard.QueueEffect(const AText: string);
 begin
   FEffect.Enqueue(AText);
@@ -5279,8 +5276,8 @@ begin
   LAnim.OnDone :=
     procedure
     begin
-      // 이 시점에 애니 객체는 이미 매니저가 해제했다(OwnsObjects) — 참조부터 끊어야
-      // 아래 콜백(AfterAction 등)이 RState 로 해제된 Display 를 읽지 않는다
+      // OnDone 규약: 첫 줄에서 참조부터 끊는다 — 아래 콜백(AfterAction 등)이 RState 로
+      // 이 판의 표시용 클론을 다시 읽지 않게 한다(객체 해제는 매니저가 콜백 뒤에 수행)
       FTurnAnim := nil;
       if Assigned(LOnDone) then
       begin

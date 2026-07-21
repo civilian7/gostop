@@ -9,7 +9,6 @@ interface
 uses
   System.Types,
   System.UITypes,
-  FMX.Types,
   FMX.Graphics;
 {$ENDREGION}
 
@@ -36,6 +35,7 @@ implementation
 uses
   System.Math,
   System.SysUtils,
+  FMX.Types,
   Gostop.Draw.Canvas,
   Gostop.Draw.Fonts,
   Gostop.Draw.Palette;

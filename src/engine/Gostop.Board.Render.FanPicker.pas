@@ -58,7 +58,7 @@ type
   end;
 
   /// <summary>부채꼴 뒷패 선택 오버레이 렌더러(캔버스 무관, 게임 상태 비의존).</summary>
-  TFanPicker = record
+  TFanPickerRender = record
   public
     /// <summary>덱 옵션의 참조 장수·카드 크기·보드 폭으로 오버레이 레이아웃 수치를 계산한다.</summary>
     class function  Geometry(const ACardSize: TSizeF; const ABoardWidth: Single;
@@ -80,8 +80,8 @@ uses
   Gostop.Board.Render.Card;
 {$ENDREGION}
 
-{$REGION 'TFanPicker'}
-class function TFanPicker.Geometry(const ACardSize: TSizeF; const ABoardWidth: Single;
+{$REGION 'TFanPickerRender'}
+class function TFanPickerRender.Geometry(const ACardSize: TSizeF; const ABoardWidth: Single;
   const ARefCardCount: Integer): TFanGeometry;
 begin
   Result.CardW := ACardSize.Width * 1.0;
@@ -116,7 +116,7 @@ begin
   Result.PanelW := Result.AvColW + 24 + 20 + LRefTotalW + 48;
 end;
 
-class procedure TFanPicker.Draw(const ACanvas: TCanvas; const AImages: TCardImageCache; const ABackColor: string;
+class procedure TFanPickerRender.Draw(const ACanvas: TCanvas; const AImages: TCardImageCache; const ABackColor: string;
   const APanel: TRectF; const AGeom: TFanGeometry; const AModel: TFanPickerModel;
   const AHitRects: TList<TRectF>; out ATungRect: TRectF);
 begin

@@ -26,7 +26,7 @@ type
   ///   기리(딜 전 말번 커팅) 의식 컨트롤러. 셔플된 덱을 받아 — 사람 말번이면 클릭을, AI/관전이면
   ///   훑어보기 연출 후 자동 결정을 — 기다렸다가, 모으기(퉁)·모으기+가르기(컷) 연출을 돌린 뒤 실제
   ///   컷을 적용하고 덱 소유권을 Proceed 콜백으로 넘긴다. 연출 진행 상태는 보드가 프로퍼티로 읽어
-  ///   TFanPicker 모델에 채운다.
+  ///   TFanPickerRender 모델에 채운다.
   /// </summary>
   TGiriRite = class
   private
@@ -64,7 +64,8 @@ type
     ///   말번)면 훑어보기 연출 후 자동 결정, False(사람 말번)면 HumanChoose 를 기다린다.
     /// </summary>
     /// <param name="ADeck">셔플된 덱. 소유권을 컨트롤러가 가져가며, 결정 후 AProceed 로 이전한다.</param>
-    /// <param name="AProceed">결정 후 실제 딜 진행. 전달받은 덱의 해제 책임을 진다.</param>
+    /// <param name="AProceed">결정 후 실제 딜 진행. 전달받은 덱의 해제 책임을 진다 —
+    /// 예외를 던질 수 있는 작업은 덱을 자기 소유 구조로 옮긴(또는 해제한) 뒤에 수행할 것.</param>
     procedure Start(const ADeck: TDeck; const AAuto: Boolean; const AProceed: TProc<TDeck>);
 
     /// <summary>기리 진행 중인가.</summary>
@@ -193,6 +194,7 @@ end;
 
 procedure TGiriRite.Start(const ADeck: TDeck; const AAuto: Boolean; const AProceed: TProc<TDeck>);
 begin
+  FreeAndNil(FDeck);   // 재시작 방어 — 정상 흐름에선 Reset/Resolve 가 이미 비워 두지만 계약을 코드로 강제
   FDeck := ADeck;
   FProceed := AProceed;
 

@@ -34,10 +34,15 @@ uses
   Gostop.Board.Layout,
   Gostop.Board.Animation,
   Gostop.Board.Avatar,
+  Gostop.Board.AvatarRoster,
   Gostop.Board.CardRender,
+  Gostop.Board.CapturedFan,
+  Gostop.Board.ControlBar,
+  Gostop.Board.FanPicker,
   Gostop.Board.Dialog,
   Gostop.Board.Widgets,
   Gostop.Board.OverlayRender,
+  Gostop.Board.SettingsStore,
   Gostop.Dialog.ProgramInfo,
   Gostop.Dialog.GoStop,
   Gostop.Dialog.Shodang,
@@ -67,21 +72,7 @@ type
   // TDlgBtnKind 는 Gostop.Board.Widgets 유닛으로 이동(버튼 렌더러가 소유). uses 로 참조한다.
   // TDealFly 는 Gostop.Board.Animation 유닛으로 이동(딜 애니가 소유). uses 로 참조한다.
 
-  /// <summary>
-  ///   한 자리의 획득 패 부채 배치값. 그리기와 좌표 질의가 같은 값을 쓰도록 한 곳에서 계산한다.
-  ///   가로형이면 A=왼쪽 X·B=오른쪽 X·C=위쪽 Y, 세로형이면 A=열 중심 X·B=위 Y·C=아래 Y.
-  /// </summary>
-  TCapturedFanSpec = record
-    Vertical: Boolean;    // True=좌/우 자리(회전 부채)
-    Scale: Single;        // 카드 크기 배율
-    Angle: Single;        // 회전각(세로형만, 90/270)
-    A: Single;
-    B: Single;
-    C: Single;
-    AnchorEnd: Boolean;   // 가로=오른쪽 앵커, 세로=아래 앵커
-    Reverse: Boolean;     // 그룹 순서 반전(세로형 P4)
-    BadgeDir: Integer;    // 장수 배지를 붙일 방향(세로형, +1=오른쪽 -1=왼쪽)
-  end;
+  // TCapturedFanSpec 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 부채 렌더가 소유). uses 로 참조.
 
   /// <summary>
   ///   고스톱 플레이 보드(FMX 커스텀 컨트롤). 2/3/4인 모드·좌석 배치(반시계)·렌더링·클릭 입력·AI 진행·
@@ -91,12 +82,7 @@ type
   private
     FImages: TCardImageCache;
     FFeltTile: TBitmap;
-    FAvatars: array [TSeatPos] of TBitmap;      // 자리별 아바타(절차 생성 폴백)
-    FAvatarPool: TObjectList<TBitmap>;          // 파일 아바타 풀(assets\avatars, 지연 로드)
-    FAvatarCheerPool: TObjectList<TBitmap>;     // 환호(승리) 상태 풀. FAvatarPool과 인덱스 정렬(없으면 nil)
-    FAvatarSadPool: TObjectList<TBitmap>;       // 슬픔(패배) 상태 풀. FAvatarPool과 인덱스 정렬(없으면 nil)
-    FAvatarAngryPool: TObjectList<TBitmap>;     // 화남(패배·박 당함) 상태 풀. FAvatarPool과 인덱스 정렬(없으면 nil)
-    FSkillAvatarPool: TObjectList<TBitmap>;     // AI 난이도 카드 전용 인물 풀(assets\avatars\difficulty, 4장 고정)
+    FRoster: TAvatarRoster;                     // 아바타 에셋 풀 소유·지연 로드(Gostop.Board.AvatarRoster)
     FSeatAvatar: array [TSeatPos] of Integer;   // 자리별 배정(풀 인덱스, -1=미배정)
     FHumanAvatarIdx: Integer;                   // 사람이 고른 아바타(-1=랜덤). 매치 간 유지
     FAvatarPicking: Boolean;                    // 아바타 선택 오버레이 표시 중
@@ -416,7 +402,7 @@ type
     procedure GiriAiTimerTick(Sender: TObject);
     procedure BeginGiriClose(const APendingCut: Integer);
     procedure GiriCloseTimerTick(Sender: TObject);
-    procedure FanDialogGeometry(out APanelW, ACardW, ACardH, AStep, AHalfSpread, AArcDrop, AAvColW, ATopPad: Single);
+    function  FanGeometry: TFanGeometry;
     procedure DrawGiri;
     function  SeonActivePositions: TArray<TSeatPos>;
     function  SeonPosLabel(const APos: TSeatPos): string;
@@ -488,9 +474,6 @@ type
       const AAnchorRight, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
     function  CapturedFanLayoutV(const APile: TList<THwatuCard>; const ATopY, ABottomY, AScale: Single;
       const AAnchorBottom, AReverse, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
-    procedure DrawCapturedCount(const ACenterX, ACenterY: Single; const ACount: Integer);
-    function  CapturedBadgeSize: TSizeF;
-    function  CapturedSequence(const APile: TList<THwatuCard>; const AGukjinAsPi: Boolean = False): TArray<Integer>;
     function  CapturedFanSpec(const APos: TSeatPos; const AIsHuman: Boolean): TCapturedFanSpec;
     procedure BeginGukjinMove;
     procedure GukjinMoveTick(Sender: TObject);
@@ -505,7 +488,6 @@ type
     procedure GenerateAvatars;
     procedure LoadAvatarPool;
     procedure LoadSkillAvatarPool;
-    function  LoadStateAvatar(const AFile: string): TBitmap;
     function  ResultAvatarBitmap(const AAvatarIdx: Integer; const AIsWinner, AIsPenalized: Boolean): TBitmap;
     function  NormalAvatarBitmap(const AAvatarIdx: Integer): TBitmap;
     procedure AssignAvatars;
@@ -521,7 +503,6 @@ type
     function  CfgScore: TScoreOptions;
     function  CfgRules: TRuleSet;
     function  CfgDeckOptions: TDeckOptions;
-    function  SettingsPath: string;
     procedure LoadSettings;
     procedure SaveSettings;
     procedure OpenMatchSetup(const ACount: Integer);
@@ -647,70 +628,8 @@ begin
   Result := Integer(LH and $3F) - 32;
 end;
 
-// 카드 정렬 키: 월(보너스=맨 뒤) → 종류(광·열끗·띠·피·보너스) → 순번
-function CardSortKey(const ACard: THwatuCard): Integer;
-begin
-  var LMonth := ACard.Month;
-  if LMonth <= 0 then
-  begin
-    LMonth := 13;
-  end;
-
-  var LKindRank := 4;
-  case ACard.Kind of
-    hkBright:
-      begin
-        LKindRank := 0;
-      end;
-    hkAnimal:
-      begin
-        LKindRank := 1;
-      end;
-    hkRibbon:
-      begin
-        LKindRank := 2;
-      end;
-    hkJunk:
-      begin
-        LKindRank := 3;
-      end;
-    hkBonus:
-      begin
-        LKindRank := 4;
-      end;
-  end;
-
-  Result := LMonth * 100 + LKindRank * 10 + ACard.Ordinal;
-end;
-
-// 획득 더미 그룹: 0=광, 1=열끗, 2=띠, 3=피(피+보너스)
-// AGukjinAsPi=True 면 (전환권이 남은) 국진을 피 무리로 본다 — 정산에서 쌍피로 해석됐을 때의 표시용.
-function CapturedGroup(const ACard: THwatuCard; const AGukjinAsPi: Boolean = False): Integer;
-begin
-  if AGukjinAsPi and ACard.IsGukjin and (not ACard.GukjinLocked) then
-  begin
-    Exit(3);
-  end;
-
-  case ACard.Kind of
-    hkBright:
-      begin
-        Result := 0;
-      end;
-    hkAnimal:
-      begin
-        Result := 1;
-      end;
-    hkRibbon:
-      begin
-        Result := 2;
-      end;
-  else
-    begin
-      Result := 3;
-    end;
-  end;
-end;
+// CardSortKey·CapturedGroup 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 정렬/분류가 소유).
+// CardSortKey 는 손패 정렬(아래 SortedIndices)도 쓰는 공용 순수 함수라 유닛 interface 로 노출됨 — uses 참조.
 
 function SortedIndices(const AList: TList<THwatuCard>): TArray<Integer>;
 begin
@@ -901,22 +820,7 @@ begin
   end;
 end;
 
-procedure SortIndexList(const AList: TList<THwatuCard>; const AIndices: TList<Integer>);
-begin
-  for var I := 1 to AIndices.Count - 1 do
-  begin
-    var LIdx := AIndices[I];
-    var LKey := CardSortKey(AList[LIdx]);
-    var J := I - 1;
-    while (J >= 0) and (CardSortKey(AList[AIndices[J]]) > LKey) do
-    begin
-      AIndices[J + 1] := AIndices[J];
-      Dec(J);
-    end;
-
-    AIndices[J + 1] := LIdx;
-  end;
-end;
+// SortIndexList 는 Gostop.Board.CapturedFan 유닛으로 이동(획득패 정렬이 소유).
 
 {$REGION 'TGostopBoard'}
 constructor TGostopBoard.Create(AOwner: TComponent);
@@ -948,6 +852,7 @@ begin
   FFloorRects := TList<TRectF>.Create;
   FFloorIndexMap := TList<Integer>.Create;
   FAiObjects := TObjectList<TAiPlayer>.Create(True);
+  FRoster := TAvatarRoster.Create;
   FImages := TCardImageCache.Create;
   FAiTimer := TTimer.Create(Self);
   FAiTimer.Interval := 650;
@@ -1035,20 +940,11 @@ end;
 destructor TGostopBoard.Destroy;
 begin
   ClearGame(False);   // 앱 종료에 의한 정리 — 저장 파일은 보존('이어하기'가 살아있어야 함)
-  for var LP := spTop to spRight do
-  begin
-    FreeAndNil(FAvatars[LP]);
-  end;
-
   FreeAndNil(FAiObjects);
   FreeAndNil(FTurnEvents);
   FreeAndNil(FBonusRects);
   FreeAndNil(FAvatarRects);
-  FreeAndNil(FAvatarPool);
-  FreeAndNil(FAvatarCheerPool);
-  FreeAndNil(FAvatarSadPool);
-  FreeAndNil(FAvatarAngryPool);
-  FreeAndNil(FSkillAvatarPool);
+  FreeAndNil(FRoster);   // 아바타 풀·절차 폴백 비트맵 전부 해제(TAvatarRoster.Destroy)
   FreeAndNil(FFeltTile);
   FreeAndNil(FImages);
   FreeAndNil(FFloorIndexMap);
@@ -1559,51 +1455,23 @@ end;
 // 기리/보너스 뽑기 다이얼로그 공통 지오메트리. 기리(딜 전 전체 덱 커팅)가 항상 최대 장수 케이스이므로
 // 그 기준으로 카드 크기·부채각·패널 폭을 고정해 두고, 장수가 적은 보너스 뽑기도 그대로 재사용한다.
 // 그러면 장수가 적을 때 카드가 커지거나 배치가 흔들리지 않고, 남는 공간만 좌우로 비워진 채 가운데 정렬된다.
-procedure TGostopBoard.FanDialogGeometry(out APanelW, ACardW, ACardH, AStep, AHalfSpread, AArcDrop, AAvColW,
-  ATopPad: Single);
+// 부채꼴 오버레이(기리·보너스뽑기) 공용 레이아웃 — 덱 옵션의 참조 장수를 뽑아 TFanPicker 에 위임.
+// 실제 수치 계산·패널 폭은 Gostop.Board.FanPicker 가 소유한다.
+function TGostopBoard.FanGeometry: TFanGeometry;
 begin
-  var CS := CardSize;
-  ACardW := CS.Width * 1.0;
-  ACardH := CS.Height * 1.0;
-  AAvColW := Max(130.0, 150.0);
-  ATopPad := 54.0;
-
-  var LOpt := CfgDeckOptions;
   var LRefCount := 48;
+  var LOpt := CfgDeckOptions;
   if LOpt.IncludeBonus then
   begin
     LRefCount := LRefCount + LOpt.BonusCount;
   end;
 
-  var LMaxPanelW := Width * 0.62;
-  // 부채꼴 실폭 = Step*(N-1) + 카드폭(양끝 반폭)이므로, 간격 상한 계산 시 카드폭만큼 미리 빼 둬야
-  // 실제 패널 폭이 LMaxPanelW를 넘지 않는다.
-  var LFanAvailW := LMaxPanelW - AAvColW - 24 - 20 - 24 - 24 - ACardW;
-
-  AStep := ACardW * 0.55;
-  if LRefCount > 1 then
-  begin
-    var LMaxStep := LFanAvailW / (LRefCount - 1);
-    if LMaxStep < AStep then
-    begin
-      AStep := LMaxStep;
-    end;
-  end;
-
-  if AStep < 6 then
-  begin
-    AStep := 6;
-  end;
-
-  AHalfSpread := Min(14.0, 1.6 * (LRefCount - 1));
-  AArcDrop := ACardH * 0.18;
-
-  var LRefTotalW := AStep * (LRefCount - 1) + ACardW;
-  APanelW := AAvColW + 24 + 20 + LRefTotalW + 48;
+  Result := TFanPicker.Geometry(CardSize, Width, LRefCount);
 end;
 
-// 기리 화면: 표준 다이얼로그 안에 사람(항상 말번) 아바타+닉네임을 좌측에, 셔플된 뒷패를 부채꼴로
-// 편 카드열을 우측에 배치. 카드 한 장 클릭=그 위치 컷, 퉁=그대로
+// 기리 화면: 말번(커팅 권리자) 아바타 + 셔플된 뒷패 부채꼴. 카드 클릭=그 위치 컷, 퉁=그대로.
+// 렌더 본문은 Gostop.Board.FanPicker(TFanPicker.Draw)로 분리됨 — 여기서는 애니 상태를 모델로 뽑아
+// 넘기고, 카드 클릭 판정 rect(FGiriRects)와 퉁 버튼 rect(FBtnTung)를 돌려받는다.
 procedure TGostopBoard.DrawGiri;
 begin
   if FGiriDeck = nil then
@@ -1611,146 +1479,27 @@ begin
     Exit;
   end;
 
-  var LPanelW, LCardW, LCardH, LStep, LHalfSpread, LArcDrop, LAvColW, LTopPad: Single;
-  FanDialogGeometry(LPanelW, LCardW, LCardH, LStep, LHalfSpread, LArcDrop, LAvColW, LTopPad);
+  var LGeom := FanGeometry;
+  var LHoverRaise := LGeom.CardH * 0.22;   // 호버 시 위로 솟는 양(패널 높이 계산용)
+  var LBtnH := 46.0;                        // 퉁 버튼 높이
+  var LPanelH := LGeom.TopPad + LHoverRaise + LGeom.CardH + LGeom.ArcDrop + 20 + LBtnH + 20;
+  var LPanel := DrawStdDialog('기리', LGeom.PanelW, LPanelH);
 
-  var LHoverRaise := LCardH * 0.22;   // 호버 시 위로 솟는 양(보너스 뽑기 호버와 동일한 비율)
-  var LBtnH := 46.0;
-  var LPanelH := LTopPad + LHoverRaise + LCardH + LArcDrop + 20 + LBtnH + 20;
-  var LPanel := DrawStdDialog('기리', LPanelW, LPanelH);
-  var LBodyTop := LPanel.Top + LTopPad;
-
-  // 좌측: 말번(커팅 권리자 — 사람일 수도 AI일 수도 있음) 아바타 + 아래에 닉네임
   var LMalbeon := MalbeonPos;
-  var LAvSz := 130.0;
-  var LAvCx := LPanel.Left + 24 + LAvColW / 2;
-  var LAvBmp := NormalAvatarBitmap(FSeatAvatar[LMalbeon]);
-  var LAvR := RectF(LAvCx - LAvSz / 2, LBodyTop, LAvCx + LAvSz / 2, LBodyTop + LAvSz);
-  if Assigned(LAvBmp) then
-  begin
-    Canvas.DrawBitmap(LAvBmp, RectF(0, 0, LAvBmp.Width, LAvBmp.Height), LAvR, 1, False);
-  end;
+  var LModel := Default(TFanPickerModel);
+  LModel.IsGiri := True;
+  LModel.AvatarBmp := NormalAvatarBitmap(FSeatAvatar[LMalbeon]);
+  LModel.AvatarName := SeatDisplayName(LMalbeon);
+  LModel.CardCount := FGiriDeck.Count;
+  LModel.HoverIndex := FHoverGiri;
+  LModel.Closing := FGiriClosing;
+  LModel.CloseT := FGiriCloseT;
+  LModel.Splitting := FGiriSplitting;
+  LModel.SplitT := FGiriSplitT;
+  LModel.PendingCut := FGiriPendingCut;
+  LModel.ClosePt := FGiriClosePt;
 
-  DrawLabel(RectF(LAvCx - LAvColW / 2, LAvR.Bottom + 8, LAvCx + LAvColW / 2, LAvR.Bottom + 34),
-    SeatDisplayName(LMalbeon), TAlphaColors.Gold, 18);
-
-  // 우측: 셔플된 뒷패를 부채꼴로 펼침. 남는 카드 영역 안에서 가운데 정렬(장수가 적어도 카드 크기는 고정)
-  FGiriRects.Clear;
-  var LCardAreaL := LPanel.Left + 24 + LAvColW + 20;
-  var LCardAreaR := LPanel.Right - 24;
-  var LN := FGiriDeck.Count;
-  var LTotalW := LStep * (LN - 1) + LCardW;
-  var LMidX := (LCardAreaL + LCardAreaR) / 2;
-  var LStartX := LMidX - LTotalW / 2 + LCardW / 2;
-  var LRowY := LBodyTop + LHoverRaise + LCardH / 2;
-
-  // 컷일 때 카드들이 좌/우로 모여드는 지점(선택한 카드 기준 그 앞쪽은 왼쪽, 뒤쪽은 오른쪽)
-  // 컷 위치가 카드열 좌/우 끝 쪽으로 치우치면 고정 오프셋만으로는 카드 영역을 벗어날 수 있어
-  // 패널의 카드 영역(LCardAreaL..LCardAreaR) 안으로 clamp 한다.
-  var LSideOffset := Max(LCardW * 1.8, 110.0);
-  var LGatherMinX := LCardAreaL + LCardW / 2;
-  var LGatherMaxX := LCardAreaR - LCardW / 2;
-  var LLeftPt := PointF(EnsureRange(FGiriClosePt.X - LSideOffset, LGatherMinX, LGatherMaxX), FGiriClosePt.Y);
-  var LRightPt := PointF(EnsureRange(FGiriClosePt.X + LSideOffset, LGatherMinX, LGatherMaxX), FGiriClosePt.Y);
-  var LIsCut := FGiriPendingCut >= 0;
-
-  var LGatherEase: Single := 0;
-  if FGiriClosing then
-  begin
-    LGatherEase := 1 - (1 - FGiriCloseT) * (1 - FGiriCloseT) * (1 - FGiriCloseT);
-  end;
-
-  var LMergeEase: Single := 0;
-  if FGiriSplitting then
-  begin
-    LMergeEase := 1 - (1 - FGiriSplitT) * (1 - FGiriSplitT) * (1 - FGiriSplitT);
-  end;
-
-  for var I := 0 to LN - 1 do
-  begin
-    var LCX := LStartX + I * LStep;
-    var LT: Single := 0;
-    if LN > 1 then
-    begin
-      LT := (I / (LN - 1)) * 2 - 1;   // -1..1
-    end;
-
-    var LAngle := LT * LHalfSpread;
-    var LCY := LRowY + Sqr(LT) * LArcDrop;
-
-    // 클릭·호버 판정 rect는 원래(솟아오르기 전) 위치로 고정 — 판정이 흔들리지 않도록
-    if (not FGiriClosing) and (not FGiriSplitting) then
-    begin
-      FGiriRects.Add(RectF(LCX - LCardW / 2, LCY - LCardH / 2, LCX + LCardW / 2, LCY + LCardH / 2));
-    end;
-
-    var LDrawY := LCY;
-    if I = FHoverGiri then
-    begin
-      LDrawY := LDrawY - LHoverRaise;
-    end;
-
-    var LDrawX := LCX;
-    var LDrawW := LCardW;
-    var LDrawH := LCardH;
-    var LDrawAngle := LAngle;
-
-    if FGiriSplitting then
-    begin
-      // 2단계(컷 전용): 좌/우로 모였던 자리에서 가운데(선택 지점)로 다시 모여 합쳐짐
-      var LFrom: TPointF;
-      if I < FGiriPendingCut then
-      begin
-        LFrom := LLeftPt;
-      end
-      else
-      begin
-        LFrom := LRightPt;
-      end;
-
-      LDrawX := LFrom.X + (FGiriClosePt.X - LFrom.X) * LMergeEase;
-      LDrawY := LFrom.Y + (FGiriClosePt.Y - LFrom.Y) * LMergeEase;
-      LDrawW := LCardW * 0.7;
-      LDrawH := LCardH * 0.7;
-      LDrawAngle := 0;
-    end
-    else
-    if FGiriClosing then
-    begin
-      // 1단계: 컷이면 선택한 카드를 기준으로 앞쪽 패는 왼쪽, 뒤쪽 패는 오른쪽으로 모임.
-      // 퉁이면(선택 지점=퉁 버튼) 그대로 한 점으로 모임
-      var LTo := FGiriClosePt;
-      if LIsCut then
-      begin
-        if I < FGiriPendingCut then
-        begin
-          LTo := LLeftPt;
-        end
-        else
-        begin
-          LTo := LRightPt;
-        end;
-      end;
-
-      LDrawX := LCX + (LTo.X - LCX) * LGatherEase;
-      LDrawY := LDrawY + (LTo.Y - LDrawY) * LGatherEase;
-      LDrawW := LCardW * (1 - 0.3 * LGatherEase);
-      LDrawH := LCardH * (1 - 0.3 * LGatherEase);
-      LDrawAngle := LAngle * (1 - LGatherEase);
-    end;
-
-    DrawCardRotated(LDrawX, LDrawY, LDrawW, LDrawH, LDrawAngle, '', True);
-  end;
-
-  // 퉁 버튼(연출 진행 중엔 더 이상 누를 수 없으므로 숨김)
-  if (not FGiriClosing) and (not FGiriSplitting) then
-  begin
-    var LBtnY := LBodyTop + LHoverRaise + LCardH + LArcDrop + 20;
-    FBtnTung := RectF(LMidX - 80, LBtnY, LMidX + 80, LBtnY + LBtnH);
-    Canvas.FillRound(FBtnTung, 10, $FF8D6E30);
-    Canvas.StrokeRound(FBtnTung, 10, $80FFFFFF, 1);
-    DrawLabel(FBtnTung, '퉁~ (그대로)', TAlphaColors.White, 18);
-  end;
+  TFanPicker.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FGiriRects, FBtnTung);
 
   EndStdDialog;
 end;
@@ -2408,9 +2157,9 @@ begin
   Repaint;
 end;
 
-// 보너스 뽑기 오버레이: 남은 뒷패를 펼쳐 보여주고(클릭 선택), 집은 카드는 자리로 비행
-// 보너스 뽑기 오버레이: 표준 다이얼로그 안에 현재 차례 플레이어 아바타+닉네임을 좌측에,
-// 남은 뒷패를 부채꼴로 편 카드열을 우측에 배치(기리와 동일 레이아웃·카드 크기). 집은 카드는 자리로 비행
+// 보너스 뽑기 오버레이: 현재 차례 플레이어 아바타 + 남은 뒷패 부채꼴(클릭 선택). 집은 카드는 자리로
+// 비행한다(비행 목적지=SeatCardArea 는 패널 밖이라 여전히 보드가 좌표를 계산해 모델로 넘긴다).
+// 렌더 본문은 Gostop.Board.FanPicker(TFanPicker.Draw)로 분리됨(기리와 동일 레이아웃 공유).
 procedure TGostopBoard.DrawBonusDraw;
 begin
   FBonusRects.Clear;
@@ -2420,73 +2169,26 @@ begin
     Exit;
   end;
 
-  var LPanelW, LCardW, LCardH, LStep, LHalfSpread, LArcDrop, LAvColW, LTopPad: Single;
-  FanDialogGeometry(LPanelW, LCardW, LCardH, LStep, LHalfSpread, LArcDrop, LAvColW, LTopPad);
+  var LGeom := FanGeometry;
+  var LHoverRaise := LGeom.CardH * 0.22;   // 호버 시 위로 솟는 양(패널 높이 계산용)
+  var LPanelH := LGeom.TopPad + LHoverRaise + LGeom.CardH + LGeom.ArcDrop + 24;
+  var LPanel := DrawStdDialog('패선택', LGeom.PanelW, LPanelH);
 
-  var LHoverRaise := LCardH * 0.22;   // 호버 시 위로 솟는 양(손패 호버와 동일한 비율)
-  var LPanelH := LTopPad + LHoverRaise + LCardH + LArcDrop + 24;
-  var LPanel := DrawStdDialog('패선택', LPanelW, LPanelH);
-  var LBodyTop := LPanel.Top + LTopPad;
-
-  // 좌측: 현재 차례 플레이어 아바타 + 아래에 닉네임
-  var LAvSz := 130.0;
-  var LAvCx := LPanel.Left + 24 + LAvColW / 2;
   var LCurPos := PhysicalPos(FGame.Current);
-  var LAvBmp := NormalAvatarBitmap(FSeatAvatar[LCurPos]);
-  var LAvR := RectF(LAvCx - LAvSz / 2, LBodyTop, LAvCx + LAvSz / 2, LBodyTop + LAvSz);
-  if Assigned(LAvBmp) then
-  begin
-    Canvas.DrawBitmap(LAvBmp, RectF(0, 0, LAvBmp.Width, LAvBmp.Height), LAvR, 1, False);
-  end;
+  var LModel := Default(TFanPickerModel);
+  LModel.IsGiri := False;
+  LModel.AvatarBmp := NormalAvatarBitmap(FSeatAvatar[LCurPos]);
+  LModel.AvatarName := SeatDisplayName(LCurPos);
+  LModel.CardCount := LCount;
+  LModel.HoverIndex := FHoverBonus;
+  LModel.Flying := FPickActive;
+  LModel.FlyT := FPickT;
+  LModel.FlyIndex := FPickIndex;
+  LModel.FlyFrom := FPickFrom;
+  LModel.FlyTo := FPickTo;
 
-  DrawLabel(RectF(LAvCx - LAvColW / 2, LAvR.Bottom + 8, LAvCx + LAvColW / 2, LAvR.Bottom + 34),
-    SeatDisplayName(LCurPos), TAlphaColors.Gold, 18);
-
-  // 우측: 남은 뒷패를 부채꼴로 펼침. 남는 카드 영역 안에서 가운데 정렬(장수가 적어도 카드 크기는 고정).
-  // 비행 중인 카드 자리는 비워 둔다
-  var LCardAreaL := LPanel.Left + 24 + LAvColW + 20;
-  var LCardAreaR := LPanel.Right - 24;
-  var LTotalW := LStep * (LCount - 1) + LCardW;
-  var LMidX := (LCardAreaL + LCardAreaR) / 2;
-  var LStartX := LMidX - LTotalW / 2 + LCardW / 2;
-  var LRowY := LBodyTop + LHoverRaise + LCardH / 2;
-
-  for var I := 0 to LCount - 1 do
-  begin
-    var LCX := LStartX + I * LStep;
-    var LT: Single := 0;
-    if LCount > 1 then
-    begin
-      LT := (I / (LCount - 1)) * 2 - 1;   // -1..1
-    end;
-
-    var LAngle := LT * LHalfSpread;
-    var LCY := LRowY + Sqr(LT) * LArcDrop;
-
-    // 클릭·호버 판정 rect는 원래(솟아오르기 전) 위치로 고정 — 손패 호버와 동일하게, 판정이 흔들리지 않도록
-    FBonusRects.Add(RectF(LCX - LCardW / 2, LCY - LCardH / 2, LCX + LCardW / 2, LCY + LCardH / 2));
-    if FPickActive and (I = FPickIndex) then
-    begin
-      Continue;
-    end;
-
-    var LDrawY := LCY;
-    if I = FHoverBonus then
-    begin
-      LDrawY := LDrawY - LHoverRaise;
-    end;
-
-    DrawCardRotated(LCX, LDrawY, LCardW, LCardH, LAngle, '', True);
-  end;
-
-  // 집은 카드 비행(ease-out)
-  if FPickActive then
-  begin
-    var LE := 1 - Sqr(1 - FPickT);
-    var LX := FPickFrom.X + (FPickTo.X - FPickFrom.X) * LE;
-    var LY := FPickFrom.Y + (FPickTo.Y - FPickFrom.Y) * LE;
-    DrawBack(RectF(LX - LCardW / 2, LY - LCardH / 2, LX + LCardW / 2, LY + LCardH / 2));
-  end;
+  var LTung: TRectF;   // 보너스에는 퉁 버튼이 없어 사용하지 않음
+  TFanPicker.Draw(Canvas, FImages, FBackColor, LPanel, LGeom, LModel, FBonusRects, LTung);
 
   EndStdDialog;
 end;
@@ -3279,7 +2981,7 @@ begin
     FRowPos[S] := TSeatPos(EnsureRange(LData.RowPos[S], 0, 3));
   end;
 
-  // 새게임/설정 화면을 거치지 않고 타이틀에서 곧바로 이어하기로 들어오면 FAvatarPool이
+  // 새게임/설정 화면을 거치지 않고 타이틀에서 곧바로 이어하기로 들어오면 FRoster.Pool이
   // 아직 비어 있어(nil) 캐릭터 이미지 대신 절차 생성 폴백 얼굴이 그려진다 — 미리 로드해 둔다.
   LoadAvatarPool;
 
@@ -3756,417 +3458,45 @@ begin
   TCardFaceRender.Back(Canvas, R, FImages, FBackColor);
 end;
 
-// 획득 패를 광→열끗→띠→피 순으로 정렬한 인덱스 시퀀스(연속 부채용)
-function TGostopBoard.CapturedSequence(const APile: TList<THwatuCard>; const AGukjinAsPi: Boolean): TArray<Integer>;
-begin
-  Result := nil;
-  for var G := 0 to 3 do
-  begin
-    var LGi := TList<Integer>.Create;
-    try
-      for var I := 0 to APile.Count - 1 do
-      begin
-        if CapturedGroup(APile[I], AGukjinAsPi) = G then
-        begin
-          LGi.Add(I);
-        end;
-      end;
+// 획득 패 부채 렌더 본문은 Gostop.Board.CapturedFan(TCapturedFanRender)로 분리됨. 아래는 얇은 위임
+// 래퍼 — 보드가 소유한 CardSize·Width/Height·Canvas·FImages 를 값으로 넘기고, 계산/렌더는 유닛이 한다.
+// (내부 전용 CapturedSequence·CapturedBadgeSize·CapturedBadgeValue·DrawCapturedCount 는 유닛으로 흡수됨)
 
-      SortIndexList(APile, LGi);
-      for var K := 0 to LGi.Count - 1 do
-      begin
-        Result := Result + [LGi[K]];
-      end;
-    finally
-      LGi.Free;
-    end;
-  end;
-end;
-
-// 배지에 더할 수. 피는 장수가 아니라 피 값(쌍피=2, 3피=3)을 더해야 실제 점수 기준(피 10 = 1점)과 맞는다.
-// 광·열끗·띠는 한 장이 곧 한 개다.
-function CapturedBadgeValue(const ACard: THwatuCard; const AGukjinAsPi: Boolean): Integer;
-begin
-  if CapturedGroup(ACard, AGukjinAsPi) = 3 then
-  begin
-    // 쌍피로 해석된 국진은 JunkValue 가 0이므로 쌍피 값 2로 센다
-    if ACard.IsGukjin then
-    begin
-      Exit(2);
-    end;
-
-    Result := Max(ACard.JunkValue, 1);
-  end
-  else
-  begin
-    Result := 1;
-  end;
-end;
-
-// 획득 더미 그룹별 장수 배지 크기. 동그라미라 가로·세로가 같다.
-// 카드와 함께 커지고 작아져야 한다 — 고정 px 로 두면 작은 창에서 배지가 상대적으로 커져
-// 먹은패를 자리 밖으로 밀어낸다.
-function TGostopBoard.CapturedBadgeSize: TSizeF;
-begin
-  var LD := EnsureRange(CardSize.Height * 0.18, 15.0, 30.0);
-  Result := TSizeF.Create(LD, LD);
-end;
-
-// 획득 더미의 그룹(광/열끗/띠/피) 옆에 붙는 장수 배지.
-// 회색 반투명으로 흐릿하게 깔아 카드를 가리지 않게 하고, 숫자만 또렷하게 얹는다.
-procedure TGostopBoard.DrawCapturedCount(const ACenterX, ACenterY: Single; const ACount: Integer);
-begin
-  TOverlayRender.CapturedCount(Canvas, ACenterX, ACenterY, ACount, CapturedBadgeSize);
-end;
-
-// 획득 패를 하나의 촘촘한 가로 부채로 그린다(광→열끗→띠→피 정렬, 마지막 장이 온전히 보임).
-// [AX..ARight] 폭 안에 들어가도록 겹침 간격 자동 축소(최대 획득 수치에서도 넘치지 않음)
-// 그룹마다 위쪽에 장수 배지를 얹는다
 // 자리별 획득 부채의 배치 파라미터. 그리기(DrawHumanHand·DrawOpponent)와 좌표 질의(GukjinSlotRect)가
-// 반드시 같은 값을 쓰도록 여기 한 곳에서만 계산한다 — 양쪽에서 따로 계산하면 언젠가 어긋난다.
-// 가로형: A=왼쪽 X, B=오른쪽 X, C=위쪽 Y / 세로형: A=열 중심 X, B=위 Y, C=아래 Y
+// 반드시 같은 값을 쓰도록 유닛 한 곳에서만 계산한다.
 function TGostopBoard.CapturedFanSpec(const APos: TSeatPos; const AIsHuman: Boolean): TCapturedFanSpec;
 begin
-  Result := Default(TCapturedFanSpec);
-
-  var CS := CardSize;
-  var LRegion := SeatRegion(APos);
-  var LPanel := PlayerPanelRect(APos);
-
-  if AIsHuman then
-  begin
-    // 사람(하단): 패널 오른쪽부터, 손패 위에 얹는다. 상대보다 조금 크게 그린다.
-    Result.Scale := 0.72;
-    Result.A := LPanel.Right + 14;
-    Result.B := LRegion.Right - 6;
-
-    var LHandTop := LRegion.Bottom - CS.Height - 8;
-    Result.C := LHandTop - 12 - CS.Height * Result.Scale;
-    if Result.C < LRegion.Top + 6 then
-    begin
-      Result.C := LRegion.Top + 6;
-    end;
-
-    Exit;
-  end;
-
-  Result.Scale := 0.66;
-  case APos of
-    spTop, spBottom:
-      begin
-        var LBackH := CS.Height * 0.5;
-        if APos = spTop then
-        begin
-          Result.A := LRegion.Left + 6;
-          Result.B := LPanel.Left - 14;
-          Result.AnchorEnd := True;
-
-          // 손패 아래. 먹은패 위에 장수 배지가 얹히므로 그만큼 간격을 더 벌린다
-          var LHandY := LRegion.Top + 8;
-          Result.C := LHandY + LBackH + 12 + CapturedBadgeSize.Height;
-        end
-        else
-        begin
-          Result.A := LPanel.Right + 14;
-          Result.B := LRegion.Right - 6;
-
-          var LHandY := LRegion.Bottom - LBackH - 8;
-          Result.C := LHandY - 10 - CS.Height * Result.Scale;
-        end;
-      end;
-  else
-    begin
-      Result.Vertical := True;
-
-      var LColW := LRegion.Right - LRegion.Left;
-      if APos = spLeft then
-      begin
-        Result.Angle := 90;
-        Result.A := LRegion.Left + LColW * 0.70;
-        Result.B := LPanel.Bottom + 14;
-        Result.C := LRegion.Bottom - 6;
-        Result.BadgeDir := 1;
-      end
-      else
-      begin
-        // P4(오른): 패널이 아래 → 아래 앵커 + 그룹 순서 반전(광이 맨 아래), 배지는 왼쪽
-        Result.Angle := 270;
-        Result.A := LRegion.Left + LColW * 0.30;
-        Result.B := LRegion.Top + 6;
-        Result.C := LPanel.Top - 14;
-        Result.AnchorEnd := True;
-        Result.Reverse := True;
-        Result.BadgeDir := -1;
-      end;
-    end;
-  end;
+  Result := TCapturedFanRender.Spec(APos, AIsHuman, CardSize, Width, Height);
 end;
 
-// 가로 부채의 배치만 계산한다(그리기 없음). 국진 이동 연출이 이동 전/후 좌표를 알아야 해서
-// 계산과 그리기를 분리했다. Result[K] = ASeq[K] 카드의 왼쪽 X.
+// 가로 부채의 배치만 계산(그리기 없음). 국진 이동 연출이 이동 전/후 좌표를 알아야 해 계산과 그리기를 분리.
 function TGostopBoard.CapturedFanLayout(const APile: TList<THwatuCard>; const AX, ARight, AScale: Single;
   const AAnchorRight, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
 begin
-  ASeq := CapturedSequence(APile, AGukjinAsPi);
-  Result := nil;
-
-  var LN := Length(ASeq);
-  if LN = 0 then
-  begin
-    Exit;
-  end;
-
-  var LW := CardSize.Width * AScale;
-
-  // 그룹(광/열끗/띠/피) 경계 수 — 그룹 사이에 간격을 줘 묶여 보이게
-  var LBounds := 0;
-  for var K := 1 to LN - 1 do
-  begin
-    if CapturedGroup(APile[ASeq[K]], AGukjinAsPi) <> CapturedGroup(APile[ASeq[K - 1]], AGukjinAsPi) then
-    begin
-      Inc(LBounds);
-    end;
-  end;
-
-  // 그룹 사이 간격은 카드폭보다 커야 실제 빈 공간이 생긴다(스텝+간격 > 카드폭)
-  var LGap := LW * 1.15;     // 그룹 사이 간격
-  var LStep := LW * 0.3;     // 그룹 내 겹침
-  var LAvail := ARight - AX;
-  if LN > 1 then
-  begin
-    // 폭 초과 시 간격→겹침 순으로 축소(간격은 최소 0.8×카드폭 유지해 구분 보존)
-    if LW + (LN - 1) * LStep + LBounds * LGap > LAvail then
-    begin
-      var LForSteps := LAvail - LW - LBounds * LGap;
-      if LForSteps < (LN - 1) * 2 then
-      begin
-        LGap := LW * 0.8;
-        LForSteps := LAvail - LW - LBounds * LGap;
-      end;
-
-      LStep := LForSteps / (LN - 1);
-      if LStep < 2 then
-      begin
-        LStep := 2;
-      end;
-    end;
-  end;
-
-  // 오른쪽 앵커면 패널 쪽(오른쪽)에 붙도록 실제 폭만큼 시작점 이동
-  var LX := AX;
-  if AAnchorRight then
-  begin
-    LX := ARight - (LW + (LN - 1) * LStep + LBounds * LGap);
-    if LX < AX then
-    begin
-      LX := AX;
-    end;
-  end;
-
-  SetLength(Result, LN);
-  for var K := 0 to LN - 1 do
-  begin
-    if (K > 0) and (CapturedGroup(APile[ASeq[K]], AGukjinAsPi) <> CapturedGroup(APile[ASeq[K - 1]], AGukjinAsPi)) then
-    begin
-      LX := LX + LGap;
-    end;
-
-    Result[K] := LX;
-    LX := LX + LStep;
-  end;
+  Result := TCapturedFanRender.Layout(APile, AX, ARight, AScale, AAnchorRight, AGukjinAsPi, CardSize, ASeq);
 end;
 
 procedure TGostopBoard.DrawCapturedFan(const APile: TList<THwatuCard>; const AX, ARight, AY, AScale: Single;
   const AAnchorRight: Boolean; const AGukjinAsPi: Boolean; const ASkipPileIndex: Integer);
 begin
-  if APile.Count = 0 then
-  begin
-    Exit;
-  end;
-
-  var LSeq: TArray<Integer>;
-  var LXs := CapturedFanLayout(APile, AX, ARight, AScale, AAnchorRight, AGukjinAsPi, LSeq);
-  var LN := Length(LSeq);
-  var LW := CardSize.Width * AScale;
-  var LH := CardSize.Height * AScale;
-
-  // 그룹별 좌우 끝과 장수를 모아 두었다가, 카드를 다 그린 뒤 배지를 얹는다
-  var LGCount: TArray<Integer>;
-  var LGLeft: TArray<Single>;
-  var LGRight: TArray<Single>;
-  SetLength(LGCount, 4);
-  SetLength(LGLeft, 4);
-  SetLength(LGRight, 4);
-
-  for var K := 0 to LN - 1 do
-  begin
-    var LX := LXs[K];
-    var LG := CapturedGroup(APile[LSeq[K]], AGukjinAsPi);
-    if LGCount[LG] = 0 then
-    begin
-      LGLeft[LG] := LX;
-    end;
-
-    Inc(LGCount[LG], CapturedBadgeValue(APile[LSeq[K]], AGukjinAsPi));
-    LGRight[LG] := LX + LW;
-
-    // 이동 연출 중인 카드는 더미에서 빼고 날아가는 쪽에서 그린다(자리는 이미 비워져 있다)
-    if LSeq[K] <> ASkipPileIndex then
-    begin
-      DrawFront(RectF(LX, AY, LX + LW, AY + LH), APile[LSeq[K]].AssetId);
-    end;
-  end;
-
-  for var G := 0 to 3 do
-  begin
-    if LGCount[G] > 0 then
-    begin
-      DrawCapturedCount((LGLeft[G] + LGRight[G]) / 2, AY - CapturedBadgeSize.Height / 2 - 2, LGCount[G]);
-    end;
-  end;
+  TCapturedFanRender.Draw(Canvas, FImages, CardSize, APile, AX, ARight, AY, AScale, AAnchorRight, AGukjinAsPi,
+    ASkipPileIndex);
 end;
 
-// 세로 방향 촘촘 부채(좌/우 자리용, 90/270 회전). [ATopY..ABottomY] 안에 들어가게 자동 축소
-// AReverse=True면 그룹 순서를 뒤집어(피→띠→열끗→광) 그려, AAnchorBottom과 함께 쓰면 광이 맨 아래에 온다
-// ABadgeDir: 장수 배지를 카드 열의 어느 쪽에 붙일지(+1=오른쪽, -1=왼쪽). 손패 열 반대쪽으로 준다
-// 세로 부채의 배치만 계산한다(그리기 없음). Result[K] = ASeq[K] 카드의 중심 Y.
+// 세로 부채의 배치만 계산(그리기 없음). Result[K] = ASeq[K] 카드의 중심 Y.
 function TGostopBoard.CapturedFanLayoutV(const APile: TList<THwatuCard>; const ATopY, ABottomY, AScale: Single;
   const AAnchorBottom, AReverse, AGukjinAsPi: Boolean; out ASeq: TArray<Integer>): TArray<Single>;
 begin
-  ASeq := CapturedSequence(APile, AGukjinAsPi);
-  Result := nil;
-
-  if AReverse then
-  begin
-    for var Lo := 0 to (Length(ASeq) div 2) - 1 do
-    begin
-      var LHi := High(ASeq) - Lo;
-      var LTmp := ASeq[Lo];
-      ASeq[Lo] := ASeq[LHi];
-      ASeq[LHi] := LTmp;
-    end;
-  end;
-
-  var LN := Length(ASeq);
-  if LN = 0 then
-  begin
-    Exit;
-  end;
-
-  // 회전 시 세로로 쌓이는 시각 높이는 카드 폭(LW)
-  var LW := CardSize.Width * AScale;
-
-  // 그룹(광/열끗/띠/피) 경계 수 — 그룹 사이 간격으로 묶여 보이게
-  var LBounds := 0;
-  for var K := 1 to LN - 1 do
-  begin
-    if CapturedGroup(APile[ASeq[K]], AGukjinAsPi) <> CapturedGroup(APile[ASeq[K - 1]], AGukjinAsPi) then
-    begin
-      Inc(LBounds);
-    end;
-  end;
-
-  var LGap := LW * 1.15;   // 그룹 사이 간격
-  var LStep := LW * 0.3;
-  var LAvail := ABottomY - ATopY;
-  if LN > 1 then
-  begin
-    if LW + (LN - 1) * LStep + LBounds * LGap > LAvail then
-    begin
-      var LForSteps := LAvail - LW - LBounds * LGap;
-      if LForSteps < (LN - 1) * 2 then
-      begin
-        LGap := LW * 0.8;
-        LForSteps := LAvail - LW - LBounds * LGap;
-      end;
-
-      LStep := LForSteps / (LN - 1);
-      if LStep < 2 then
-      begin
-        LStep := 2;
-      end;
-    end;
-  end;
-
-  // 아래 앵커면 패널 쪽(아래)에 붙도록 실제 높이만큼 시작점 이동
-  var LY := ATopY + LW / 2;
-  if AAnchorBottom then
-  begin
-    LY := ABottomY - (LW + (LN - 1) * LStep + LBounds * LGap) + LW / 2;
-    if LY < ATopY + LW / 2 then
-    begin
-      LY := ATopY + LW / 2;
-    end;
-  end;
-
-  SetLength(Result, LN);
-  for var K := 0 to LN - 1 do
-  begin
-    if (K > 0) and (CapturedGroup(APile[ASeq[K]], AGukjinAsPi) <> CapturedGroup(APile[ASeq[K - 1]], AGukjinAsPi)) then
-    begin
-      LY := LY + LGap;
-    end;
-
-    Result[K] := LY;
-    LY := LY + LStep;
-  end;
+  Result := TCapturedFanRender.LayoutV(APile, ATopY, ABottomY, AScale, AAnchorBottom, AReverse, AGukjinAsPi,
+    CardSize, ASeq);
 end;
 
 procedure TGostopBoard.DrawCapturedFanV(const APile: TList<THwatuCard>; const ACX, ATopY, ABottomY, AScale, AAngle: Single;
   const AAnchorBottom: Boolean; const AReverse: Boolean; const ABadgeDir: Integer;
   const AGukjinAsPi: Boolean; const ASkipPileIndex: Integer);
 begin
-  if APile.Count = 0 then
-  begin
-    Exit;
-  end;
-
-  var LSeq: TArray<Integer>;
-  var LYs := CapturedFanLayoutV(APile, ATopY, ABottomY, AScale, AAnchorBottom, AReverse, AGukjinAsPi, LSeq);
-  var LN := Length(LSeq);
-  var LW := CardSize.Width * AScale;
-  var LH := CardSize.Height * AScale;
-
-  // 그리기는 아래에서 위로(역순). 순서대로 그리면 나중에 그린 아래쪽 패가 위쪽 패를 덮어,
-  // 위쪽 패가 아래로 들어간 것처럼 보인다.
-  for var K := LN - 1 downto 0 do
-  begin
-    // 이동 연출 중인 카드는 더미에서 빼고 날아가는 쪽에서 그린다
-    if LSeq[K] <> ASkipPileIndex then
-    begin
-      DrawCardRotated(ACX, LYs[K], LW, LH, AAngle, APile[LSeq[K]].AssetId, False);
-    end;
-  end;
-
-  // 그룹별 장수 배지 — 카드 열 옆(손패 반대쪽)에 그룹 중앙 높이로 붙인다.
-  // 배지는 회전시키지 않는다(어느 자리든 똑바로 읽혀야 하므로).
-  var LGCount: TArray<Integer>;
-  var LGTop: TArray<Single>;
-  var LGBottom: TArray<Single>;
-  SetLength(LGCount, 4);
-  SetLength(LGTop, 4);
-  SetLength(LGBottom, 4);
-
-  for var K := 0 to LN - 1 do
-  begin
-    var LG := CapturedGroup(APile[LSeq[K]], AGukjinAsPi);
-    if LGCount[LG] = 0 then
-    begin
-      LGTop[LG] := LYs[K];
-    end;
-
-    Inc(LGCount[LG], CapturedBadgeValue(APile[LSeq[K]], AGukjinAsPi));
-    LGBottom[LG] := LYs[K];
-  end;
-
-  var LBadgeX := ACX + ABadgeDir * (LH / 2 + CapturedBadgeSize.Width / 2 + 2);
-  for var G := 0 to 3 do
-  begin
-    if LGCount[G] > 0 then
-    begin
-      DrawCapturedCount(LBadgeX, (LGTop[G] + LGBottom[G]) / 2, LGCount[G]);
-    end;
-  end;
+  TCapturedFanRender.DrawV(Canvas, FImages, CardSize, APile, ACX, ATopY, ABottomY, AScale, AAngle, AAnchorBottom,
+    AReverse, ABadgeDir, AGukjinAsPi, ASkipPileIndex);
 end;
 
 {$REGION '국진 → 쌍피 이동 연출'}
@@ -4527,178 +3857,21 @@ begin
 end;
 
 // 자리별 아바타 4종을 절차 생성(원형 배경 + 얼굴 + 자리별 개성: 머리/안경/미소/수염)
+// 아바타 에셋 풀 소유·지연 로드·절차 폴백 생성은 Gostop.Board.AvatarRoster(FRoster)로 이관됨.
+// 아래는 얇은 위임 래퍼 — 기존 호출부(AssignAvatars·SetHumanAvatar·다이얼로그 모델 등)를 유지한다.
 procedure TGostopBoard.GenerateAvatars;
-const
-  BG: array [TSeatPos] of TAlphaColor = ($FF1565C0, $FFEF6C00, $FF2E7D32, $FF6A1B9A);
-  ALL4 = [TCorner.TopLeft, TCorner.TopRight, TCorner.BottomLeft, TCorner.BottomRight];
 begin
-  for var LP := spTop to spRight do
-  begin
-    if Assigned(FAvatars[LP]) then
-    begin
-      Continue;
-    end;
-
-    var LBmp := TBitmap.Create(96, 96);
-    if LBmp.Canvas.BeginScene then
-    begin
-      try
-        LBmp.Canvas.Clear(0);
-        LBmp.Canvas.Fill.Kind := TBrushKind.Solid;
-        LBmp.Canvas.Stroke.Kind := TBrushKind.Solid;
-
-        // 배경 원
-        LBmp.Canvas.Fill.Color := BG[LP];
-        LBmp.Canvas.FillEllipse(RectF(2, 2, 94, 94), 1);
-
-        // 얼굴
-        LBmp.Canvas.Fill.Color := $FFFFDBAC;
-        LBmp.Canvas.FillEllipse(RectF(24, 28, 72, 80), 1);
-
-        // 머리카락(위 반원)
-        LBmp.Canvas.Fill.Color := $FF3E2723;
-        LBmp.Canvas.FillArc(PointF(48, 46), PointF(24, 18), 180, 180, 1);
-
-        // 눈
-        LBmp.Canvas.Fill.Color := $FF212121;
-        LBmp.Canvas.FillEllipse(RectF(36, 50, 43, 58), 1);
-        LBmp.Canvas.FillEllipse(RectF(53, 50, 60, 58), 1);
-
-        // 자리별 개성
-        case LP of
-          spTop:
-            begin
-              // P1: 납작머리 + 무표정 입
-              LBmp.Canvas.Fill.Color := $FF3E2723;
-              LBmp.Canvas.FillRect(RectF(28, 22, 68, 34), 6, 6, ALL4, 1);
-              LBmp.Canvas.Stroke.Color := $FF6D4C41;
-              LBmp.Canvas.Stroke.Thickness := 3;
-              LBmp.Canvas.DrawLine(PointF(41, 68), PointF(55, 68), 1);
-            end;
-          spLeft:
-            begin
-              // P2: 동그란 안경 + 작은 입
-              LBmp.Canvas.Stroke.Color := $FF263238;
-              LBmp.Canvas.Stroke.Thickness := 2.5;
-              LBmp.Canvas.DrawEllipse(RectF(32, 46, 47, 61), 1);
-              LBmp.Canvas.DrawEllipse(RectF(49, 46, 64, 61), 1);
-              LBmp.Canvas.DrawLine(PointF(47, 53), PointF(49, 53), 1);
-              LBmp.Canvas.Stroke.Color := $FF6D4C41;
-              LBmp.Canvas.Stroke.Thickness := 3;
-              LBmp.Canvas.DrawLine(PointF(43, 70), PointF(53, 70), 1);
-            end;
-          spBottom:
-            begin
-              // 나: 함박 미소 + 볼터치
-              LBmp.Canvas.Stroke.Color := $FF6D4C41;
-              LBmp.Canvas.Stroke.Thickness := 3;
-              LBmp.Canvas.DrawArc(PointF(48, 62), PointF(11, 9), 25, 130, 1);
-              LBmp.Canvas.Fill.Color := $60FF8A80;
-              LBmp.Canvas.FillEllipse(RectF(28, 60, 38, 68), 1);
-              LBmp.Canvas.FillEllipse(RectF(58, 60, 68, 68), 1);
-            end;
-        else
-          begin
-            // P4: 콧수염 + 입
-            LBmp.Canvas.Fill.Color := $FF4E342E;
-            LBmp.Canvas.FillRect(RectF(38, 62, 58, 67), 3, 3, ALL4, 1);
-            LBmp.Canvas.Stroke.Color := $FF6D4C41;
-            LBmp.Canvas.Stroke.Thickness := 3;
-            LBmp.Canvas.DrawLine(PointF(42, 73), PointF(54, 73), 1);
-          end;
-        end;
-      finally
-        LBmp.Canvas.EndScene;
-      end;
-    end;
-
-    FAvatars[LP] := LBmp;
-  end;
+  FRoster.GenerateFallbacks;
 end;
 
-// 지정한 파일을 로드한다. 실패/미존재면 nil.
-// 소스 파일이 이미 사각형·투명배경이므로 별도 가공 없이 그대로 사용(평상시 아바타와 동일 스타일).
-function TGostopBoard.LoadStateAvatar(const AFile: string): TBitmap;
-begin
-  Result := nil;
-  if not TFile.Exists(AFile) then
-  begin
-    Exit;
-  end;
-
-  try
-    Result := TBitmap.CreateFromFile(AFile);
-  except
-    FreeAndNil(Result);
-  end;
-end;
-
-// assets\avatars 의 avatar_*.png 를 풀로 로드(지연, 1회). 환호·슬픔·화남 상태 풀도 같은 인덱스로 나란히 로드
-// (assets\characters.json에 등록된 파일이 있으면 로드, 없으면 nil — 그리면 텍스트만 폴백).
 procedure TGostopBoard.LoadAvatarPool;
 begin
-  if Assigned(FAvatarPool) then
-  begin
-    Exit;
-  end;
-
-  FAvatarPool := TObjectList<TBitmap>.Create(True);
-  FAvatarCheerPool := TObjectList<TBitmap>.Create(True);
-  FAvatarSadPool := TObjectList<TBitmap>.Create(True);
-  FAvatarAngryPool := TObjectList<TBitmap>.Create(True);
-  var LDir := THwatuAssets.AvatarDir;
-  if (LDir = '') or (not TDirectory.Exists(LDir)) then
-  begin
-    Exit;
-  end;
-
-  var LFiles := TDirectory.GetFiles(TPath.Combine(LDir, 'normal'), 'avatar_*.png');
-  TArray.Sort<string>(LFiles);
-  for var LFile in LFiles do
-  begin
-    try
-      FAvatarPool.Add(TBitmap.CreateFromFile(LFile));
-    except
-      // 손상/열기 실패 파일은 건너뜀(풀에서 제외)
-      Continue;
-    end;
-
-    // 파일 순서 = characters.json 인덱스 순서(프로젝트 불변식) → 같은 인덱스로 상태 이미지 매칭
-    var LIdx := FAvatarPool.Count - 1;
-    FAvatarCheerPool.Add(LoadStateAvatar(TPath.Combine(LDir, TGostopCharacters.CheerImageOf(LIdx))));
-    FAvatarSadPool.Add(LoadStateAvatar(TPath.Combine(LDir, TGostopCharacters.SadImageOf(LIdx))));
-    FAvatarAngryPool.Add(LoadStateAvatar(TPath.Combine(LDir, TGostopCharacters.AngryImageOf(LIdx))));
-  end;
+  FRoster.EnsurePool;
 end;
 
-// assets\difficulty 의 diff_*.png 를 AI 난이도 카드 전용 풀로 로드(지연, 1회, 파일명 정렬 =
-// 병아리/선수/타짜/신의손 순 — AI_SKILL_LABELS와 인덱스 맞춤). 20인 아바타 로스터와 완전히
-// 별개의 캐릭터라 avatars 하위가 아닌 assets 바로 아래에 있음(THwatuAssets.DifficultyDir).
 procedure TGostopBoard.LoadSkillAvatarPool;
 begin
-  if Assigned(FSkillAvatarPool) then
-  begin
-    Exit;
-  end;
-
-  FSkillAvatarPool := TObjectList<TBitmap>.Create(True);
-  var LDir := THwatuAssets.DifficultyDir;
-  if (LDir = '') or (not TDirectory.Exists(LDir)) then
-  begin
-    Exit;
-  end;
-
-  var LFiles := TDirectory.GetFiles(LDir, 'diff_*.png');
-  TArray.Sort<string>(LFiles);
-  for var LFile in LFiles do
-  begin
-    try
-      FSkillAvatarPool.Add(TBitmap.CreateFromFile(LFile));
-    except
-      // 손상/열기 실패 파일은 건너뜀(풀에서 제외)
-      Continue;
-    end;
-  end;
+  FRoster.EnsureSkillPool;
 end;
 
 // 매치 시작 시 자리별 아바타 배정 — 사람은 선택값(없으면 랜덤), AI는 랜덤. 한 게임 내 중복 금지
@@ -4710,15 +3883,15 @@ begin
     FSeatAvatar[LP] := -1;
   end;
 
-  if FAvatarPool.Count = 0 then
+  if FRoster.Pool.Count = 0 then
   begin
     Exit;   // 파일 없음 → 절차 생성 아바타 폴백
   end;
 
   var LHuman := FHumanAvatarIdx;
-  if (LHuman < 0) or (LHuman >= FAvatarPool.Count) then
+  if (LHuman < 0) or (LHuman >= FRoster.Pool.Count) then
   begin
-    LHuman := Random(FAvatarPool.Count);
+    LHuman := Random(FRoster.Pool.Count);
   end;
 
   FSeatAvatar[spBottom] := LHuman;
@@ -4730,12 +3903,12 @@ begin
       Continue;
     end;
 
-    var LPick := Random(FAvatarPool.Count);
+    var LPick := Random(FRoster.Pool.Count);
     var LGuard := 0;
     while ((LPick = FSeatAvatar[spTop]) or (LPick = FSeatAvatar[spLeft]) or
-      (LPick = FSeatAvatar[spBottom]) or (LPick = FSeatAvatar[spRight])) and (LGuard < FAvatarPool.Count) do
+      (LPick = FSeatAvatar[spBottom]) or (LPick = FSeatAvatar[spRight])) and (LGuard < FRoster.Pool.Count) do
     begin
-      LPick := (LPick + 1) mod FAvatarPool.Count;
+      LPick := (LPick + 1) mod FRoster.Pool.Count;
       Inc(LGuard);
     end;
 
@@ -4747,7 +3920,7 @@ end;
 procedure TGostopBoard.SetHumanAvatar(const AIndex: Integer);
 begin
   LoadAvatarPool;
-  if (AIndex < 0) or (AIndex >= FAvatarPool.Count) then
+  if (AIndex < 0) or (AIndex >= FRoster.Pool.Count) then
   begin
     Exit;
   end;
@@ -4759,12 +3932,12 @@ begin
   begin
     if (LP <> spBottom) and (FSeatAvatar[LP] = AIndex) then
     begin
-      var LPick := Random(FAvatarPool.Count);
+      var LPick := Random(FRoster.Pool.Count);
       var LGuard := 0;
       while ((LPick = FSeatAvatar[spTop]) or (LPick = FSeatAvatar[spLeft]) or
-        (LPick = FSeatAvatar[spBottom]) or (LPick = FSeatAvatar[spRight])) and (LGuard < FAvatarPool.Count) do
+        (LPick = FSeatAvatar[spBottom]) or (LPick = FSeatAvatar[spRight])) and (LGuard < FRoster.Pool.Count) do
       begin
-        LPick := (LPick + 1) mod FAvatarPool.Count;
+        LPick := (LPick + 1) mod FRoster.Pool.Count;
         Inc(LGuard);
       end;
 
@@ -4779,7 +3952,7 @@ end;
 procedure TGostopBoard.DrawAvatarPicker;
 begin
   FAvatarRects.Clear;
-  if (not Assigned(FAvatarPool)) or (FAvatarPool.Count = 0) then
+  if (not Assigned(FRoster.Pool)) or (FRoster.Pool.Count = 0) then
   begin
     FAvatarPicking := False;
     Exit;
@@ -4790,7 +3963,7 @@ begin
   var LNameH := 22.0;    // 아래 캐릭터 이름 줄
   var LGap := 14.0;
   var LCellH := LSize + LNameH;
-  var LRows := (FAvatarPool.Count + LCols - 1) div LCols;
+  var LRows := (FRoster.Pool.Count + LCols - 1) div LCols;
   var LPanelW := LCols * LSize + (LCols - 1) * LGap + 44;
   var LPanelH := LRows * (LCellH + LGap) + 62;
   var LPanel := RectF(Width / 2 - LPanelW / 2, Height / 2 - LPanelH / 2,
@@ -4800,7 +3973,7 @@ begin
   Canvas.StrokeRound(LPanel, 14, $60FFFFFF, 1);
   DrawLabel(RectF(LPanel.Left, LPanel.Top + 8, LPanel.Right, LPanel.Top + 38), '내 아바타 선택', TAlphaColors.Gold, 19);
 
-  for var I := 0 to FAvatarPool.Count - 1 do
+  for var I := 0 to FRoster.Pool.Count - 1 do
   begin
     var LRow := I div LCols;
     var LCol := I mod LCols;
@@ -4811,7 +3984,7 @@ begin
     // 히트영역은 아바타 + 이름 전체(더 큰 클릭 타깃)
     FAvatarRects.Add(RectF(LX, LY, LX + LSize, LY + LCellH));
 
-    var LBmp := FAvatarPool[I];
+    var LBmp := FRoster.Pool[I];
     Canvas.DrawBitmap(LBmp, RectF(0, 0, LBmp.Width, LBmp.Height), LAvR, 1, False);
 
     // 현재 내 아바타=금색 / 호버=흰 강조 / 다른 자리 사용 중=회색
@@ -4854,31 +4027,11 @@ end;
 
 // 하단 바: 게임레벨(표시 전용)·일시정지·자동·소리·게임속도를 항상 고정 표시 + 크레딧
 // (하단 진행 메시지 박스는 제거 — 진행 메시지는 일단 숨김)
+// 렌더 본문은 Gostop.Board.ControlBar(TControlBarRender)로 분리됨. 여기서는 표시값을 모델로 뽑아
+// 넘기고(게임레벨 라벨은 보드 상수로 계산), 돌려받은 히트 rect 를 필드에 보관(MouseDown 이 소비).
 procedure TGostopBoard.DrawControlBar;
 begin
-  // 우하단 제작자 크레딧(오른쪽·아래 8px 여백. 클릭 = GitHub 저장소)
-  FCreditRect := RectF(Width - 168, Height - 25, Width - 8, Height - 8);
-  Canvas.Fill.Kind := TBrushKind.Solid;
-  Canvas.Fill.Color := $A0FFE082;
-  TGostopFonts.Apply(Canvas, 12);
-  Canvas.FillText(FCreditRect, '@시골프로그래머', False, 1, [], TTextAlign.Trailing, TTextAlign.Center);
-
-  var LAudio := TGostopAudio.Instance;
-  var LBarH := 32.0;
-  var LMidX := Width / 2;
-  var LTop := Height - LBarH - 6;
-  var LBarW := 710.0;   // 게임레벨 섹션 추가분(약 146px) 반영해 기존 560에서 확장
-  if FSpectator then
-  begin
-    LBarW := LBarW + 60;   // 관전 뱃지 추가분
-  end;
-
-  var LBar := RectF(LMidX - LBarW / 2, LTop, LMidX + LBarW / 2, LTop + LBarH);
-  var LCY := (LBar.Top + LBar.Bottom) / 2;
-
-  Canvas.FillRound(LBar, 15, $C0424242);
-
-  // 게임레벨(표시 전용 — 클릭 불가. 변경은 새 게임 설정에서만 가능)
+  // 게임레벨 표시 문자열(난이도 라벨 또는 'Lv.N') — AI 난이도 상수를 아는 보드에서 계산한다.
   var LLevelText := '';
   for var LI := 0 to High(AI_SKILL_VALUES) do
   begin
@@ -4894,125 +4047,29 @@ begin
     LLevelText := Format('Lv.%d', [FConfig.AiSkill]);
   end;
 
-  DrawLabel(RectF(LBar.Left + 12, LBar.Top, LBar.Left + 68, LBar.Bottom), '게임레벨', $FFD8E0D0, 12);
-  DrawLabel(RectF(LBar.Left + 70, LBar.Top, LBar.Left + 138, LBar.Bottom), LLevelText, $FFFFE082, 13);
+  var LAudio := TGostopAudio.Instance;
+  var LModel := Default(TControlBarModel);
+  LModel.Width := Width;
+  LModel.Height := Height;
+  LModel.Spectator := FSpectator;
+  LModel.LevelText := LLevelText;
+  LModel.Paused := FPaused;
+  LModel.HasHuman := FHumanIndex >= 0;
+  LModel.AutoPlay := FAutoPlay;
+  LModel.GameSpeed := FGameSpeed;
+  LModel.Muted := LAudio.Muted;
+  LModel.Volume := LAudio.Volume;
+  LModel.MousePos := FMousePos;
+  // 호버 판정용 입력 가능 상태(IsHot 과 동일 조건 — 애니 중이면 호버 끔)
+  LModel.InputEnabled := (not Assigned(FDisplay)) and (not FDealing) and (not FShuffling) and (not FReplacing);
 
-  var LLevelEndX := LBar.Left + 138;
-  if FSpectator then
-  begin
-    var LSpecR := RectF(LLevelEndX + 6, LBar.Top + 4, LLevelEndX + 60, LBar.Bottom - 4);
-    Canvas.FillRound(LSpecR, LSpecR.Height / 2, $FF37474F);
-    DrawLabel(LSpecR, '관전', $FFFFE082, 12);
-    LLevelEndX := LSpecR.Right;
-  end;
-
-  Canvas.Stroke.Kind := TBrushKind.Solid;
-  Canvas.Stroke.Color := $30FFFFFF;
-  Canvas.Stroke.Thickness := 1;
-  Canvas.DrawLine(PointF(LLevelEndX + 8, LBar.Top + 6), PointF(LLevelEndX + 8, LBar.Bottom - 6), 1);
-
-  // 일시정지/재개 버튼(스페이스바와 동일 동작) — 아이콘 + 설명 텍스트(잘리지 않게 넉넉한 폭)
-  FBtnPauseBar := RectF(LLevelEndX + 16, LBar.Top + 3, LLevelEndX + 114, LBar.Bottom - 3);
-  Canvas.FillRound(FBtnPauseBar, 6, IfThen(IsHot(FBtnPauseBar), $50FFFFFF, $30FFFFFF));
-  if FPaused then
-  begin
-    // 재생 삼각형(재개)
-    var LTri: TPolygon;
-    SetLength(LTri, 3);
-    LTri[0] := PointF(FBtnPauseBar.Left + 12, LCY - 7);
-    LTri[1] := PointF(FBtnPauseBar.Left + 12, LCY + 7);
-    LTri[2] := PointF(FBtnPauseBar.Left + 22, LCY);
-    Canvas.Fill.Color := $FF80CBC4;
-    Canvas.FillPolygon(LTri, 1);
-    DrawLabel(RectF(FBtnPauseBar.Left + 26, LBar.Top, FBtnPauseBar.Right - 2, LBar.Bottom), '재개', TAlphaColors.White, 12.5);
-  end
-  else
-  begin
-    // 일시정지 막대 두 개
-    Canvas.Fill.Color := $FFFFD54A;
-    Canvas.FillRect(RectF(FBtnPauseBar.Left + 12, LCY - 7, FBtnPauseBar.Left + 16, LCY + 7), 1, 1, [], 1);
-    Canvas.FillRect(RectF(FBtnPauseBar.Left + 19, LCY - 7, FBtnPauseBar.Left + 23, LCY + 7), 1, 1, [], 1);
-    DrawLabel(RectF(FBtnPauseBar.Left + 26, LBar.Top, FBtnPauseBar.Right - 2, LBar.Bottom), '일시정지', TAlphaColors.White, 12.5);
-  end;
-
-  // 자동 진행 버튼(이번 판 한정 — 내 턴도 AI가 대신 결정) — 사람이 있는 판에서만 표시.
-  // 문구는 항상 "자동"으로 고정(켜짐 여부는 색으로만 구분)해 텍스트 폭 걱정 없이 확실히 표시되게 한다
-  var LAfterAuto := FBtnPauseBar;
-  if FHumanIndex >= 0 then
-  begin
-    FBtnAutoBar := RectF(FBtnPauseBar.Right + 8, LBar.Top + 3, FBtnPauseBar.Right + 66, LBar.Bottom - 3);
-    if FAutoPlay then
-    begin
-      Canvas.FillRound(FBtnAutoBar, 6, $FF2E7D32);
-    end
-    else
-    begin
-      Canvas.FillRound(FBtnAutoBar, 6, IfThen(IsHot(FBtnAutoBar), $50FFFFFF, $30FFFFFF));
-    end;
-
-    DrawLabel(FBtnAutoBar, '자동', TAlphaColors.White, 12.5);
-    LAfterAuto := FBtnAutoBar;
-  end
-  else
-  begin
-    FBtnAutoBar := TRectF.Empty;
-  end;
-
-  // "소리" 설명 라벨(속도 라벨과 동일 패턴)
-  DrawLabel(RectF(LAfterAuto.Right + 8, LBar.Top, LAfterAuto.Right + 40, LBar.Bottom), '소리', $FFD8E0D0, 12);
-
-  // 스피커 아이콘(클릭=음소거 토글)
-  FMuteRect := RectF(LAfterAuto.Right + 42, LBar.Top + 3, LAfterAuto.Right + 70, LBar.Bottom - 3);
-  Canvas.Fill.Color := TAlphaColors.White;
-  Canvas.FillRect(RectF(FMuteRect.Left + 2, LCY - 4, FMuteRect.Left + 8, LCY + 4), 1, 1,
-    [TCorner.TopLeft, TCorner.TopRight, TCorner.BottomLeft, TCorner.BottomRight], 1);
-  var LCone: TPolygon;
-  SetLength(LCone, 4);
-  LCone[0] := PointF(FMuteRect.Left + 8, LCY - 4);
-  LCone[1] := PointF(FMuteRect.Left + 15, LCY - 9);
-  LCone[2] := PointF(FMuteRect.Left + 15, LCY + 9);
-  LCone[3] := PointF(FMuteRect.Left + 8, LCY + 4);
-  Canvas.FillPolygon(LCone, 1);
-  if LAudio.Muted then
-  begin
-    Canvas.Stroke.Kind := TBrushKind.Solid;
-    Canvas.Stroke.Color := $FFE53935;
-    Canvas.Stroke.Thickness := 2.5;
-    Canvas.DrawLine(PointF(FMuteRect.Left + 1, LCY + 10), PointF(FMuteRect.Left + 24, LCY - 10), 1);
-  end
-  else
-  begin
-    Canvas.Stroke.Kind := TBrushKind.Solid;
-    Canvas.Stroke.Color := TAlphaColors.White;
-    Canvas.Stroke.Thickness := 2;
-    Canvas.DrawArc(PointF(FMuteRect.Left + 16, LCY), PointF(4, 5), -60, 120, 1);
-    Canvas.DrawArc(PointF(FMuteRect.Left + 16, LCY), PointF(8, 9), -60, 120, 1);
-  end;
-
-  // 볼륨 슬라이더
-  var LTrack := RectF(FMuteRect.Right + 10, LCY - 3, FMuteRect.Right + 10 + 110, LCY + 3);
-  FVolTrackRect := RectF(LTrack.Left - 8, LBar.Top, LTrack.Right + 8, LBar.Bottom);
-  Canvas.FillRound(LTrack, 3, $50FFFFFF);
-  var LKX := LTrack.Left + LTrack.Width * LAudio.Volume;
-  Canvas.Fill.Color := $FFFFD54A;
-  Canvas.FillRect(RectF(LTrack.Left, LTrack.Top, LKX, LTrack.Bottom), 3, 3,
-    [TCorner.TopLeft, TCorner.TopRight, TCorner.BottomLeft, TCorner.BottomRight], 1);
-  Canvas.Fill.Color := TAlphaColors.White;
-  Canvas.FillEllipse(RectF(LKX - 7, LCY - 7, LKX + 7, LCY + 7), 1);
-
-  // 속도 슬라이더(0.5~2.0)
-  DrawLabel(RectF(LTrack.Right + 14, LBar.Top, LTrack.Right + 48, LBar.Bottom), '속도', $FFD8E0D0, 12);
-  var LSpd := RectF(LTrack.Right + 52, LCY - 3, LTrack.Right + 52 + 90, LCY + 3);
-  FSpeedRect := RectF(LSpd.Left - 8, LBar.Top, LSpd.Right + 8, LBar.Bottom);
-  Canvas.FillRound(LSpd, 3, $50FFFFFF);
-  var LST := (FGameSpeed - 0.5) / 1.5;   // 0.5~2.0 → 0~1
-  var LSX := LSpd.Left + LSpd.Width * LST;
-  Canvas.Fill.Color := $FF80CBC4;
-  Canvas.FillRect(RectF(LSpd.Left, LSpd.Top, LSX, LSpd.Bottom), 3, 3,
-    [TCorner.TopLeft, TCorner.TopRight, TCorner.BottomLeft, TCorner.BottomRight], 1);
-  Canvas.Fill.Color := TAlphaColors.White;
-  Canvas.FillEllipse(RectF(LSX - 7, LCY - 7, LSX + 7, LCY + 7), 1);
-  DrawLabel(RectF(LSpd.Right + 10, LBar.Top, LBar.Right - 4, LBar.Bottom), Format('×%.1f', [FGameSpeed]), $FFFFE082, 12);
+  var LHit := TControlBarRender.Draw(Canvas, LModel);
+  FCreditRect := LHit.Credit;
+  FBtnPauseBar := LHit.Pause;
+  FBtnAutoBar := LHit.Auto;
+  FMuteRect := LHit.Mute;
+  FVolTrackRect := LHit.VolTrack;
+  FSpeedRect := LHit.Speed;
 end;
 
 // 속도 슬라이더 트랙 X좌표 → 배속(0.5~2.0, 0.1 단위) 적용
@@ -5045,48 +4102,37 @@ begin
   Repaint;
 end;
 
-// 설정 파일 경로(실행 파일 옆 gostop.ini — 포터블)
-function TGostopBoard.SettingsPath: string;
-begin
-  Result := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'gostop.ini');
-end;
+// 설정 IO(gostop.ini)는 Gostop.Board.SettingsStore 로 이관됨. 보드는 어떤 값을 지속하는지만 알고
+// (아래 UI 필드 ↔ TBoardUISettings 매핑), 파일 경로·INI 키·섹션 지식은 스토어가 소유한다.
 
-// INI에서 설정 로드(없으면 기본값 유지)
+// INI에서 설정 로드(없으면 현재값 유지)
 procedure TGostopBoard.LoadSettings;
 begin
-  var LIni := TIniFile.Create(SettingsPath);
-  try
-    FConfig.LoadFrom(LIni);
-    FHumanAvatarIdx := LIni.ReadInteger('UI', 'Avatar', FHumanAvatarIdx);
-    FGameSpeed := LIni.ReadFloat('UI', 'GameSpeed', FGameSpeed);
-    TGostopAudio.Instance.Volume := LIni.ReadFloat('UI', 'Volume', TGostopAudio.Instance.Volume);
-    TGostopAudio.Instance.Muted := LIni.ReadBool('UI', 'Muted', TGostopAudio.Instance.Muted);
-  finally
-    LIni.Free;
-  end;
+  var LUI: TBoardUISettings;
+  LUI.Avatar := FHumanAvatarIdx;
+  LUI.GameSpeed := FGameSpeed;
+  LUI.Volume := TGostopAudio.Instance.Volume;
+  LUI.Muted := TGostopAudio.Instance.Muted;
 
-  FConfig.Validate;   // 수동 편집 대비 값 보정
-  FGameSpeed := EnsureRange(FGameSpeed, 0.5, 2.0);
+  TSettingsStore.Load(FConfig, LUI);
+
+  FHumanAvatarIdx := LUI.Avatar;
+  FGameSpeed := LUI.GameSpeed;
+  TGostopAudio.Instance.Volume := LUI.Volume;
+  TGostopAudio.Instance.Muted := LUI.Muted;
   FAiTimer.Interval := Round(650 / FGameSpeed);
 end;
 
 // 설정을 INI에 저장(변경 시마다 호출)
 procedure TGostopBoard.SaveSettings;
 begin
-  try
-    var LIni := TIniFile.Create(SettingsPath);
-    try
-      FConfig.SaveTo(LIni);
-      LIni.WriteInteger('UI', 'Avatar', FHumanAvatarIdx);
-      LIni.WriteFloat('UI', 'GameSpeed', FGameSpeed);
-      LIni.WriteFloat('UI', 'Volume', TGostopAudio.Instance.Volume);
-      LIni.WriteBool('UI', 'Muted', TGostopAudio.Instance.Muted);
-    finally
-      LIni.Free;
-    end;
-  except
-    // 설정 저장 실패(쓰기 금지 폴더 등)는 게임 진행에 영향이 없으므로 무시한다
-  end;
+  var LUI: TBoardUISettings;
+  LUI.Avatar := FHumanAvatarIdx;
+  LUI.GameSpeed := FGameSpeed;
+  LUI.Volume := TGostopAudio.Instance.Volume;
+  LUI.Muted := TGostopAudio.Instance.Muted;
+
+  TSettingsStore.Save(FConfig, LUI);
 end;
 
 // 설정을 반영한 점수 옵션
@@ -5124,8 +4170,8 @@ begin
   LModel.ModeLabels := [GAME_MODE_LABELS[2], GAME_MODE_LABELS[3], GAME_MODE_LABELS[4]];
   LModel.SkillLabels := [AI_SKILL_LABELS[0], AI_SKILL_LABELS[1], AI_SKILL_LABELS[2], AI_SKILL_LABELS[3]];
   LModel.SkillValues := [AI_SKILL_VALUES[0], AI_SKILL_VALUES[1], AI_SKILL_VALUES[2], AI_SKILL_VALUES[3]];
-  LModel.AvatarPool := FAvatarPool;
-  LModel.SkillPool := FSkillAvatarPool;
+  LModel.AvatarPool := FRoster.Pool;
+  LModel.SkillPool := FRoster.SkillPool;
 
   LModel.CurCount :=
     function: Integer
@@ -5163,7 +4209,7 @@ begin
       // 아바타 피커를 연다 — 이 다이얼로그는 숨고, 보드가 피커를 그린다(선택 후 다시 뜸)
       FSettingsDlg.Visible := False;
       LoadAvatarPool;
-      if FAvatarPool.Count > 0 then
+      if FRoster.Pool.Count > 0 then
       begin
         FAvatarPicking := True;
       end;
@@ -5247,14 +4293,14 @@ end;
 function TGostopBoard.PickUnusedAvatar: Integer;
 begin
   LoadAvatarPool;
-  if FAvatarPool.Count = 0 then
+  if FRoster.Pool.Count = 0 then
   begin
     Exit(-1);
   end;
 
-  Result := Random(FAvatarPool.Count);
+  Result := Random(FRoster.Pool.Count);
   var LGuard := 0;
-  while LGuard < FAvatarPool.Count do
+  while LGuard < FRoster.Pool.Count do
   begin
     var LUsed := Result = FHumanAvatarIdx;
     for var R := 0 to FSetupCount - 1 do
@@ -5270,7 +4316,7 @@ begin
       Exit;
     end;
 
-    Result := (Result + 1) mod FAvatarPool.Count;
+    Result := (Result + 1) mod FRoster.Pool.Count;
     Inc(LGuard);
   end;
 end;
@@ -5294,14 +4340,14 @@ end;
 function TGostopBoard.PickReplacementAvatar(const AExtraExclude: Integer): Integer;
 begin
   LoadAvatarPool;
-  if FAvatarPool.Count = 0 then
+  if FRoster.Pool.Count = 0 then
   begin
     Exit(-1);
   end;
 
-  Result := Random(FAvatarPool.Count);
+  Result := Random(FRoster.Pool.Count);
   var LGuard := 0;
-  while LGuard < FAvatarPool.Count do
+  while LGuard < FRoster.Pool.Count do
   begin
     var LUsed := (Result = FHumanAvatarIdx) or (Result = AExtraExclude);
     for var LP := spTop to spRight do
@@ -5317,7 +4363,7 @@ begin
       Exit;
     end;
 
-    Result := (Result + 1) mod FAvatarPool.Count;
+    Result := (Result + 1) mod FRoster.Pool.Count;
     Inc(LGuard);
   end;
 end;
@@ -5381,9 +4427,9 @@ begin
     LEntrants[I].Target := SeatAvatarRect(LBroke[I]);
     LEntrants[I].FromLeft := (Length(LBroke) = 2) and (I = 0);   // 2명 중 첫 번째만 왼쪽에서
     LEntrants[I].Bmp := nil;
-    if Assigned(FAvatarPool) and (LNewAvatars[I] >= 0) and (LNewAvatars[I] < FAvatarPool.Count) then
+    if Assigned(FRoster.Pool) and (LNewAvatars[I] >= 0) and (LNewAvatars[I] < FRoster.Pool.Count) then
     begin
-      LEntrants[I].Bmp := FAvatarPool[LNewAvatars[I]];
+      LEntrants[I].Bmp := FRoster.Pool[LNewAvatars[I]];
     end;
   end;
 
@@ -5503,9 +4549,9 @@ begin
   end;
 
   Result.AvatarBmp := nil;
-  if Assigned(FAvatarPool) and (LAvIdx >= 0) and (LAvIdx < FAvatarPool.Count) then
+  if Assigned(FRoster.Pool) and (LAvIdx >= 0) and (LAvIdx < FRoster.Pool.Count) then
   begin
-    Result.AvatarBmp := FAvatarPool[LAvIdx];
+    Result.AvatarBmp := FRoster.Pool[LAvIdx];
   end;
 end;
 
@@ -5532,7 +4578,7 @@ end;
 procedure TGostopBoard.StartSlotSpin(const AOnlyRow: Integer);
 begin
   LoadAvatarPool;
-  if FAvatarPool.Count = 0 then
+  if FRoster.Pool.Count = 0 then
   begin
     Exit;
   end;
@@ -5553,7 +4599,7 @@ begin
 
     FSetupAvatar[R] := -1;   // 먼저 비워 중복 회피 계산에서 제외
     FSetupAvatar[R] := PickUnusedAvatar;
-    FSlotDisp[R] := Random(FAvatarPool.Count);
+    FSlotDisp[R] := Random(FRoster.Pool.Count);
     FSlotRemain[R] := 14 + R * 5 + Random(4);   // 행마다 시차를 두고 멈춤(예전보다 짧게)
   end;
 
@@ -5595,7 +4641,7 @@ begin
       end
       else
       begin
-        FSlotDisp[R] := (FSlotDisp[R] + 1) mod FAvatarPool.Count;
+        FSlotDisp[R] := (FSlotDisp[R] + 1) mod FRoster.Pool.Count;
       end;
     end;
 
@@ -5689,9 +4735,9 @@ begin
   ComputeRowPos;
 
   // 사람 아바타 확정(미선택이면 랜덤)
-  if (FHumanAvatarIdx < 0) and Assigned(FAvatarPool) and (FAvatarPool.Count > 0) then
+  if (FHumanAvatarIdx < 0) and Assigned(FRoster.Pool) and (FRoster.Pool.Count > 0) then
   begin
-    FHumanAvatarIdx := Random(FAvatarPool.Count);
+    FHumanAvatarIdx := Random(FRoster.Pool.Count);
   end;
 
   for var R := 0 to FSetupCount - 1 do
@@ -5851,16 +4897,16 @@ begin
   var LAvIdx := FSeatAvatar[APos];
   var LNormalBmp: TBitmap := nil;
   var LAngryBmp: TBitmap := nil;
-  if Assigned(FAvatarPool) and (LAvIdx >= 0) and (LAvIdx < FAvatarPool.Count) then
+  if Assigned(FRoster.Pool) and (LAvIdx >= 0) and (LAvIdx < FRoster.Pool.Count) then
   begin
-    LNormalBmp := FAvatarPool[LAvIdx];
-    if Assigned(FAvatarAngryPool) and (LAvIdx < FAvatarAngryPool.Count) then
+    LNormalBmp := FRoster.Pool[LAvIdx];
+    if Assigned(FRoster.AngryPool) and (LAvIdx < FRoster.AngryPool.Count) then
     begin
-      LAngryBmp := FAvatarAngryPool[LAvIdx];
+      LAngryBmp := FRoster.AngryPool[LAvIdx];
     end;
   end;
 
-  FAvatarActors[APos].Draw(Canvas, LAv, LNormalBmp, LAngryBmp, FAvatars[APos]);
+  FAvatarActors[APos].Draw(Canvas, LAv, LNormalBmp, LAngryBmp, FRoster.Fallback[APos]);
 
   // 아바타가 카드 상단을 그대로 채우므로 예전처럼 네모 테두리를 두르지 않는다
   // (테두리가 있으면 '카드 안의 작은 상자'처럼 보인다)
@@ -6370,56 +5416,16 @@ end;
 // 정산 줄에 표시할 아바타 비트맵. 승자=환호, 패자=슬픔(없으면 평상시로 폴백). 인덱스 없으면 nil
 // 정산 줄 아바타: 승자=환호, 박(피박/광박/고박/멍박/쇼당독박) 당한 패자=화남, 그 외 패자=슬픔.
 // 상태 이미지가 없으면 화남→슬픔→평상시 순으로 폴백.
+// 정산 줄 아바타(승자=환호/박 당한 패자=화남/그 외 패자=슬픔). 본문은 FRoster 로 이관 — 여기선 위임.
 function TGostopBoard.ResultAvatarBitmap(const AAvatarIdx: Integer; const AIsWinner, AIsPenalized: Boolean): TBitmap;
 begin
-  Result := nil;
-  if AAvatarIdx < 0 then
-  begin
-    Exit;
-  end;
-
-  LoadAvatarPool;
-  if AIsWinner then
-  begin
-    if Assigned(FAvatarCheerPool) and (AAvatarIdx < FAvatarCheerPool.Count) then
-    begin
-      Result := FAvatarCheerPool[AAvatarIdx];
-    end;
-  end
-  else
-  begin
-    if AIsPenalized and Assigned(FAvatarAngryPool) and (AAvatarIdx < FAvatarAngryPool.Count) then
-    begin
-      Result := FAvatarAngryPool[AAvatarIdx];
-    end;
-
-    if (not Assigned(Result)) and Assigned(FAvatarSadPool) and (AAvatarIdx < FAvatarSadPool.Count) then
-    begin
-      Result := FAvatarSadPool[AAvatarIdx];
-    end;
-  end;
-
-  if (not Assigned(Result)) and Assigned(FAvatarPool) and (AAvatarIdx < FAvatarPool.Count) then
-  begin
-    Result := FAvatarPool[AAvatarIdx];   // 상태 이미지가 없으면 평상시 아바타로 폴백
-  end;
+  Result := FRoster.ResultBitmap(AAvatarIdx, AIsWinner, AIsPenalized);
 end;
 
-// 승패와 무관한 다이얼로그(기리·패선택 등)에서 쓰는 평상시(웃는) 아바타. 정산 결과와 무관하므로
-// ResultAvatarBitmap(승자=환호/패자=슬픔)을 쓰면 안 되고, 항상 기본 아바타를 보여준다
+// 승패와 무관한 화면(기리·패선택 등)의 평상시(웃는) 아바타. 본문은 FRoster 로 이관 — 여기선 위임.
 function TGostopBoard.NormalAvatarBitmap(const AAvatarIdx: Integer): TBitmap;
 begin
-  Result := nil;
-  if AAvatarIdx < 0 then
-  begin
-    Exit;
-  end;
-
-  LoadAvatarPool;
-  if Assigned(FAvatarPool) and (AAvatarIdx < FAvatarPool.Count) then
-  begin
-    Result := FAvatarPool[AAvatarIdx];
-  end;
+  Result := FRoster.NormalBitmap(AAvatarIdx);
 end;
 
 // 게임종료 팝업 '새게임' 처리(버튼 클릭·자동진행 공용). 매치 이어가기(머니·전적 유지).
@@ -8395,7 +7401,7 @@ begin
   end;
 
   // 내 아바타 클릭 → 아바타 선택 열기(게임 화면에서, 관전 모드 제외)
-  if (FGame <> nil) and (not FSeonPicking) and (not FSpectator) and Assigned(FAvatarPool) and (FAvatarPool.Count > 0)
+  if (FGame <> nil) and (not FSeonPicking) and (not FSpectator) and Assigned(FRoster.Pool) and (FRoster.Pool.Count > 0)
     and FMyAvatarRect.Contains(LPoint) then
   begin
     TGostopAudio.Instance.Play('ui_click');

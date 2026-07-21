@@ -32,6 +32,9 @@ type
     /// <summary>중심 좌표·각도로 앞면을 회전시켜 그린다(각 0이면 회전 없이 Front). 매트릭스는 원복된다.</summary>
     class procedure FrontRotated(const ACanvas: TCanvas; const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single;
       const AImages: TCardImageCache; const AAssetId: string); static;
+    /// <summary>중심 좌표·각도로 뒷면을 회전시켜 그린다(각 0이면 회전 없이 Back). 매트릭스는 원복된다.</summary>
+    class procedure BackRotated(const ACanvas: TCanvas; const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single;
+      const AImages: TCardImageCache; const ABackColor: string); static;
   end;
 
   /// <summary>
@@ -101,6 +104,27 @@ begin
   ACanvas.SetMatrix(LRot * LSaved);
   try
     Front(ACanvas, LR, AImages, AAssetId);
+  finally
+    ACanvas.SetMatrix(LSaved);
+  end;
+end;
+
+class procedure TCardFaceRender.BackRotated(const ACanvas: TCanvas; const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single;
+  const AImages: TCardImageCache; const ABackColor: string);
+begin
+  var LR := RectF(ACenterX - ACardW / 2, ACenterY - ACardH / 2, ACenterX + ACardW / 2, ACenterY + ACardH / 2);
+  if IsZero(AAngle) then
+  begin
+    Back(ACanvas, LR, AImages, ABackColor);
+    Exit;
+  end;
+
+  var LSaved := ACanvas.Matrix;
+  var LRot := TMatrix.CreateTranslation(-ACenterX, -ACenterY) * TMatrix.CreateRotation(DegToRad(AAngle)) *
+    TMatrix.CreateTranslation(ACenterX, ACenterY);
+  ACanvas.SetMatrix(LRot * LSaved);
+  try
+    Back(ACanvas, LR, AImages, ABackColor);
   finally
     ACanvas.SetMatrix(LSaved);
   end;

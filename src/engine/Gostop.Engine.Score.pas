@@ -467,8 +467,9 @@ begin
     Result.Multiplier := Result.Multiplier * 2;
   end;
 
-  // 멍박(열끗박): 승자가 멍따(열끗 MeongbakMinAnimal장 이상)로 열끗 점수를 냈고 패자 열끗 0장
-  if AOptions.MeongbakEnabled and (AWinner.AnimalPoints > 0)
+  // 멍박(열끗박): 승자가 이겼고(무엇으로 이겼든) 열끗을 MeongbakMinAnimal(7)장 이상 쥐었으며 패자 열끗 0장.
+  // 열끗으로 점수를 낸 게 조건이 아니라 '열끗 7장 이상 보유'가 조건이다(광박·피박과 같은 결의 박).
+  if AOptions.MeongbakEnabled
     and (AWinner.AnimalCount >= AOptions.MeongbakMinAnimal) and (ALoser.AnimalCount = 0) then
   begin
     Result.Meongbak := True;

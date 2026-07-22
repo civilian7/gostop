@@ -26,6 +26,7 @@ type
     FCheerPool: TObjectList<TBitmap>;         // 환호(승리) 상태 풀. FPool 과 인덱스 정렬(없으면 nil)
     FSadPool: TObjectList<TBitmap>;           // 슬픔(패배) 상태 풀. FPool 과 인덱스 정렬(없으면 nil)
     FAngryPool: TObjectList<TBitmap>;         // 화남(박 당함) 상태 풀. FPool 과 인덱스 정렬(없으면 nil)
+    FDilemmaPool: TObjectList<TBitmap>;       // 고민(고·스톱 결정) 상태 풀. FPool 과 인덱스 정렬(없으면 nil)
     FSkillPool: TObjectList<TBitmap>;         // AI 난이도 카드 전용 인물 풀(assets\difficulty)
     function  LoadState(const AFile: string): TBitmap;
     function  GetFallback(const APos: TSeatPos): TBitmap;
@@ -43,12 +44,15 @@ type
     function  ResultBitmap(const AAvatarIdx: Integer; const AIsWinner, AIsPenalized: Boolean): TBitmap;
     /// <summary>승패와 무관한 화면(기리·패선택 등)에서 쓰는 평상시(웃는) 아바타. 인덱스 없으면 nil.</summary>
     function  NormalBitmap(const AAvatarIdx: Integer): TBitmap;
+    /// <summary>고민(고·스톱 결정) 상태 아바타. 없으면 평상시로 폴백. 인덱스 없으면 nil.</summary>
+    function  DilemmaBitmap(const AAvatarIdx: Integer): TBitmap;
 
     /// <summary>파일 아바타 풀(지연 로드 전이면 nil). 장수·인덱스 접근은 Assigned 확인 후.</summary>
     property Pool: TObjectList<TBitmap> read FPool;
     property CheerPool: TObjectList<TBitmap> read FCheerPool;
     property SadPool: TObjectList<TBitmap> read FSadPool;
     property AngryPool: TObjectList<TBitmap> read FAngryPool;
+    property DilemmaPool: TObjectList<TBitmap> read FDilemmaPool;
     /// <summary>AI 난이도 카드 전용 풀(지연 로드 전이면 nil).</summary>
     property SkillPool: TObjectList<TBitmap> read FSkillPool;
     /// <summary>자리별 절차 생성 폴백 비트맵(GenerateFallbacks 전이면 nil).</summary>
@@ -78,6 +82,7 @@ begin
   FreeAndNil(FCheerPool);
   FreeAndNil(FSadPool);
   FreeAndNil(FAngryPool);
+  FreeAndNil(FDilemmaPool);
   FreeAndNil(FSkillPool);
   inherited Destroy;
 end;
@@ -115,6 +120,7 @@ begin
   FCheerPool := TObjectList<TBitmap>.Create(True);
   FSadPool := TObjectList<TBitmap>.Create(True);
   FAngryPool := TObjectList<TBitmap>.Create(True);
+  FDilemmaPool := TObjectList<TBitmap>.Create(True);
   var LDir := THwatuAssets.AvatarDir;
   if (LDir = '') or (not TDirectory.Exists(LDir)) then
   begin
@@ -143,6 +149,7 @@ begin
     FCheerPool.Add(LoadState(TPath.Combine(LDir, TGostopCharacters.CheerImageOf(LIdx))));
     FSadPool.Add(LoadState(TPath.Combine(LDir, TGostopCharacters.SadImageOf(LIdx))));
     FAngryPool.Add(LoadState(TPath.Combine(LDir, TGostopCharacters.AngryImageOf(LIdx))));
+    FDilemmaPool.Add(LoadState(TPath.Combine(LDir, TGostopCharacters.DilemmaImageOf(LIdx))));
   end;
 end;
 
@@ -313,6 +320,26 @@ begin
   if Assigned(FPool) and (AAvatarIdx < FPool.Count) then
   begin
     Result := FPool[AAvatarIdx];
+  end;
+end;
+
+function TAvatarRoster.DilemmaBitmap(const AAvatarIdx: Integer): TBitmap;
+begin
+  Result := nil;
+  if AAvatarIdx < 0 then
+  begin
+    Exit;
+  end;
+
+  EnsurePool;
+  if Assigned(FDilemmaPool) and (AAvatarIdx < FDilemmaPool.Count) then
+  begin
+    Result := FDilemmaPool[AAvatarIdx];
+  end;
+
+  if (not Assigned(Result)) and Assigned(FPool) and (AAvatarIdx < FPool.Count) then
+  begin
+    Result := FPool[AAvatarIdx];   // 고민 이미지가 없으면 평상시로 폴백
   end;
 end;
 

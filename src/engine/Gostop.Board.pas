@@ -114,6 +114,7 @@ type
     FVolTrackRect: TRectF;
     FSpeedRect: TRectF;        // 속도 슬라이더 히트 영역
     FSpeedResetRect: TRectF;   // 속도 1.0× 복귀 버튼
+    FHomeRect: TRectF;         // 상단 컨트롤 바의 타이틀 복귀(현재 게임 중지) 버튼
     FBtnPauseBar: TRectF;      // 상단 컨트롤 바의 일시정지/재개 버튼
     FBtnAutoBar: TRectF;       // 상단 컨트롤 바의 자동(이번 판 AI 대신) 버튼
     FBtnMenuNew: TRectF;        // 타이틀 '새게임' 버튼
@@ -141,6 +142,14 @@ type
 
     // 매치 배치(대전 설정 결과, 매치 동안 유지)
     FSpectator: Boolean;                         // 관전 모드(사람 없음, 전원 AI)
+    {$IFDEF SIMULATOR}
+    FReplayActive: Boolean;                      // --replay 재생 모드(관전 + 전원 리플레이 에이전트, 딜/선/기리/luck 주입·스킵)
+    FReplayPlayPending: Boolean;                 // 재생: 딜 완료 후 첫 턴 시작 전 대기(로드 후 5초 지연) 플래그
+    FReplayAllowShodang: Boolean;                // 재생: 쇼당 레코드면 쇼당 감지를 켜 UI 발동(그 외 재생은 발산 방지 위해 끔)
+    FReplayPath: string;                         // 재생 중인 레코드 경로(반복재생 재시작용)
+    FReplayRestartPending: Boolean;              // 부분 판(큐 소진 후 정지) 결과를 잠깐 보여준 뒤 반복재생 재시작 대기
+    FReplayAiTakeover: Boolean;                  // 재생: 쇼당 지점부터 실제 AI가 이어받아 계속 플레이(밀어주기 등 재현). 기록 소진 스톨 무시
+    {$ENDIF}
     FRowPos: TSeatRowMap;                        // 시트 행 → 물리 위치(내 시트 = 아래)
     FSeatSkill: array [TSeatPos] of Integer;     // 자리별 AI 난이도
     FSeatLuckRoll: array [TSeatPos] of Integer;  // 이번 판 운 굴림(0=미굴림, 5~99)
@@ -148,6 +157,7 @@ type
     FEngine: TTurnEngine;
     FAiObjects: TObjectList<TAiPlayer>;   // AI 객체 소유(OwnsObjects). 정리는 반드시 ClearAgents 경유
     FAgents: TArray<IPlayerAgent>;   // 게임 인덱스 → 에이전트(사람 자리는 nil). FAiObjects 의 객체를 참조
+    FSeatAi: TArray<TAiPlayer>;      // 게임 인덱스 → TAiPlayer(사람/재생 자리는 nil). 쇼당 결정·피드 지정용
     FAiTimer: TTimer;
     FPlayerCount: Integer;
     FAiSkill: Integer;
@@ -374,7 +384,7 @@ type
     procedure DrawCardRotated(const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single; const AAssetId: string; const ABack: Boolean);
     procedure DrawHumanHand(const ARegion: TRectF);
     procedure DrawHandList(const AHand: TList<THwatuCard>; const ARegion: TRectF; const AInteractive: Boolean;
-      const ARaiseIds: TArray<string> = nil);
+      const ARaiseIds: TArray<string> = nil; const AScale: Single = 1.0);
     procedure DrawPlayerPanel(const APos: TSeatPos);
     procedure DrawPanels;
     procedure LoadAvatarPool;
@@ -410,24 +420,32 @@ type
     function  SeatCardArea(const APos: TSeatPos): TRectF;
     function PlayerAtPos(const APos: TSeatPos): Integer;
     procedure DrawOpponent(const AGameIndex: Integer; const APos: TSeatPos; const ARegion: TRectF);
+    procedure DrawCommonArea;
     procedure DrawCenter(const ARegion: TRectF);
     function FloorLayout(const AFloor: TList<THwatuCard>): TArray<TRectF>;
     function CardCenterInFloor(const AFloor: TList<THwatuCard>; const AAssetId: string): TPointF;
     procedure DrawRegion(const ARegion: TRectF; const AHighlight: Boolean);
     function SeatRegion(const APos: TSeatPos): TRectF;
     function CenterRegion: TRectF;
+    function CommonAreaRect: TRectF;
     procedure DrawNegotiation;
     procedure GameOverContinue;
     procedure GameOverQuit;
     procedure ShowGoStopDialog;
+    procedure ShowAiGoStopDialog;
     procedure DrawShodangButton;
+    function  AiAt(const AIndex: Integer): TAiPlayer;
+    function  AiShodangAccept(const AResponder, ACaller, AOther: Integer): Boolean;
     function  HumanCanShodang: Boolean;
     procedure HumanCallShodang;
     procedure AiExecuteTurn;
     procedure AiCallShodang(const ACaller: Integer);
     procedure ResolveShodang(const ACaller, AOppA, AOppB: Integer; const AAccA, AAccB: Boolean);
-    procedure HumanRespondShodang(const AAccept: Boolean);
-    procedure ShowShodangDialog;
+    procedure ShowShodangFlow(const ACaller: Integer);
+    {$IFDEF SIMULATOR}
+    procedure InstallReplayAiTakeover;
+    procedure RestartReplay;
+    {$ENDIF}
     function  DrawStdDialog(const ATitle: string; const AWidth, AHeight: Single): TRectF;
     procedure EndStdDialog;
     function  AdjustColor(const AColor: TAlphaColor; const ADelta: Integer): TAlphaColor;
@@ -466,6 +484,14 @@ type
     /// <param name="AStartPos">선(먼저 두는 자리). 기본은 위(P1). '다음게임'에서 이전 승자 자리를 넘긴다.</param>
     /// <param name="ANewMatch">새 매치면 True(시드머니·전적 리셋). '다음게임'은 False로 이어간다.</param>
     procedure NewGame(const APlayerCount: Integer = 2; const AiSkill: Integer = 70; const AStartPos: TSeatPos = spTop; const ANewMatch: Boolean = True);
+    {$IFDEF SIMULATOR}
+    /// <summary>
+    ///   [SIMULATOR 전용] 저장된 플레이 레코드 파일을 로드해 그 판을 관전 모드로 그대로 재생한다.
+    ///   타이틀·설정·선뽑기·기리를 건너뛰고 덱을 기록 순서로 주입, 전 시트를 리플레이 에이전트로 채워
+    ///   기록된 수를 자동으로 되먹인다. 로드 실패 시 False(호출자가 타이틀 유지).
+    /// </summary>
+    function StartReplayFromFile(const APath: string): Boolean;
+    {$ENDIF}
     /// <summary>사람이 '고'를 선언합니다(고/스톱 대기 중일 때만).</summary>
     procedure HumanGo;
     /// <summary>사람이 '스톱'을 선언합니다(고/스톱 대기 중일 때만).</summary>
@@ -492,6 +518,13 @@ type
   end;
 
 implementation
+
+{$IFDEF SIMULATOR}
+{$REGION 'uses'}
+uses
+  Gostop.Sim.Replay;   // [SIMULATOR] --replay 재생: 레코드 로드·덱 주입·리플레이 에이전트
+{$ENDREGION}
+{$ENDIF}
 
 const
   GWANG_UNIT_PRICE = 1;      // 광 1개당 단가(광값 = 광개수 × 단가)
@@ -769,6 +802,7 @@ end;
 procedure TGostopBoard.ClearAgents;
 begin
   FAgents := nil;
+  FSeatAi := nil;   // FAiObjects 객체를 참조만 하므로 소유 리스트 해제 전에 함께 끊는다
   if Assigned(FAiObjects) then
   begin
     FAiObjects.Clear;
@@ -985,6 +1019,14 @@ begin
   // 새 매치는 '밤일낮장'으로 선을 뽑는다. '다음게임'(이어가기)은 승자가 선이므로 바로 진행.
   if ANewMatch then
   begin
+    {$IFDEF SIMULATOR}
+    if FReplayActive then
+    begin
+      // 재생: 선뽑기 연출 스킵 — 선은 기록 첫 수의 주체로 SetupAgentsAndEngine에서 고정한다
+      ProceedAfterSeon;
+      Exit;
+    end;
+    {$ENDIF}
     // 선 뽑기 시작 — 흐름·타이머는 TSeonPick 소유. 확정 시 OnFinish(생성자 배선)가
     // FNextStartPos 설정 + ProceedAfterSeon 을 이어간다
     FSeonPick.Start(SeonActivePositions, FSpectator);
@@ -1079,8 +1121,7 @@ begin
   begin
     // 2/3인: 셔플 후 기리(말번 커팅) → 딜 → 플레이 (보너스패 3장 포함, 정통 51장)
     var LDeck := TDeck.Create(CfgDeckOptions);
-    LDeck.ShuffleSecure;
-    RequestGiri(LDeck,
+    var LProceed: TProc<TDeck> :=
       procedure(ADeck: TDeck)
       var
         LCounts: TArray<Integer>;   // 클로저(딜 완료 콜백)가 캡처하므로 var 블록 선언(인라인 캡처 금지)
@@ -1102,7 +1143,7 @@ begin
           LTable.Free;
         end;
 
-        ADeck.Free;   // 기리가 넘긴 덱 — 해제 책임도 함께 넘어온다
+        ADeck.Free;   // 기리(또는 재생 주입)가 넘긴 덱 — 해제 책임도 함께 넘어온다
 
         for var I := 0 to FPlayerCount - 1 do
         begin
@@ -1125,7 +1166,20 @@ begin
                 StartPlay;
               end);
           end);
-      end);
+      end;
+
+    {$IFDEF SIMULATOR}
+    if FReplayActive then
+    begin
+      // 재생: 셔플·기리 없이 기록된 덱 순서를 그대로 주입해 딜을 정확히 재현한다
+      SimInjectDeck(LDeck);
+      LProceed(LDeck);
+      Exit;
+    end;
+    {$ENDIF}
+
+    LDeck.ShuffleSecure;
+    RequestGiri(LDeck, LProceed);
   end;
 end;
 
@@ -1153,7 +1207,15 @@ begin
 
   // 타이틀·안내는 다른 팝업들과 같은 다이얼로그 스타일(나무 결 패널+팝인)로 — 딤은 지금까지
   // 그린 것(자리 영역·패널)에만 적용되고, 이후 그리는 자리 카드는 딤 위에 밝게 얹힌다.
-  var LPanel := DrawStdDialog('', Max(Width * 0.34, 420.0), 130.0);
+  // 동점 안내가 있으면 패널을 키워 한 줄 더 표시(같은 월 → 종류 우선 / 진짜 동점 → 재추첨)
+  var LNotice := FSeonPick.Notice;
+  var LDlgH := 130.0;
+  if LNotice <> '' then
+  begin
+    LDlgH := 162.0;
+  end;
+
+  var LPanel := DrawStdDialog('', Max(Width * 0.34, 460.0), LDlgH);
   DrawLabel(RectF(LPanel.Left, LPanel.Top + 14, LPanel.Right, LPanel.Top + 46), '선(先) 뽑기 · 밤일낮장', TAlphaColors.White, 24);
   var LSub := '';
   if FSeonPick.IsDay then
@@ -1172,6 +1234,12 @@ begin
   begin
     DrawLabel(RectF(LPanel.Left, LPanel.Top + 82, LPanel.Right, LPanel.Top + 116),
       Format('▶ %s 선(先) ◀', [SeonPosLabel(TSeatPos(FSeonPick.Winner))]), $FFFFD54A, 20);
+  end;
+
+  // 동점 처리 안내(종류 우선으로 가림 / 진짜 동점이라 재추첨)
+  if LNotice <> '' then
+  begin
+    DrawLabel(RectF(LPanel.Left + 12, LPanel.Bottom - 34, LPanel.Right - 12, LPanel.Bottom - 8), LNotice, $FFFFF176, 14);
   end;
 
   EndStdDialog;
@@ -1249,10 +1317,11 @@ begin
   Repaint;
 end;
 
-// 뒷패 위치 — 중앙 영역 우측(라이브 보드의 뒷패 위치와 이어지는 느낌)
+// 뒷패 위치 — 공동영역 오른쪽·세로 중앙(라이브 보드의 뒷패 자리와 정확히 이어지도록 DrawCenter와 동일 기준)
 function TGostopBoard.DealDeckPoint: TPointF;
 begin
-  Result := TBoardLayout.DealDeckPoint(Width, Height, BarInset);
+  var LCommon := CommonAreaRect;
+  Result := PointF(LCommon.Right - 12 - CardSize.Width / 2, (LCommon.Top + LCommon.Bottom) / 2);
 end;
 
 procedure TGostopBoard.BeginDealAnimation(const AFloor: TArray<THwatuCard>; const ACounts: TArray<Integer>; const AOnDone: TProc);
@@ -1268,39 +1337,33 @@ var
     Result := Default(TDealFly);
     Result.IsFloor := False;
     Result.Pos := APos;
+
+    // 딜 애니메이션은 모든 자리 동일 크기(관전 모드엔 사람이 없으므로 하단만 크게 줄 이유가 없다).
+    Result.Scale := 0.45;
+
+    // 어느 자리든 아바타 얼굴 '아래' 공간에 단정한 더미로 쌓이도록 통일한다. 카드는 착지점을
+    // 중심으로 그려지므로, 카드 높이의 절반만큼 더 내려 카드 상단이 얼굴 아래에 오게 한다
+    // (예전엔 중심을 아바타 바닥 근처에 둬 큰 카드가 얼굴 위로 겹쳤다 — 특히 P1·P4).
     var LAvatar := SeatAvatarRect(APos);
-    // 아바타 얼굴을 가리지 않도록 아바타 아래(닉네임 줄 근처)에 쌓는다.
-    // 매 장마다 살짝 랜덤하게 흐트러뜨려 어지럽게 쌓이는 느낌은 유지
-    var LJitterX := (Random - 0.5) * LAvatar.Width * 0.6;
-    var LJitterY := (Random - 0.5) * 12.0;
-    Result.Target := PointF((LAvatar.Left + LAvatar.Right) / 2 + LJitterX, LAvatar.Bottom + 16 + LJitterY);
-    case APos of
-      spTop:
-        begin
-          Result.Scale := 0.45;
-          Result.Angle := 0;
-        end;
-      spBottom:
-        begin
-          Result.Scale := 0.7;
-          Result.Angle := 0;
-        end;
-      spLeft:
-        begin
-          Result.Scale := 0.45;
-          Result.Angle := 90;
-        end;
-    else
-      begin
-        Result.Scale := 0.45;
-        Result.Angle := 270;
-      end;
+    var LCardHalfH := CardSize.Height * Result.Scale / 2;
+
+    // P1(위)·P2(좌)는 패널이 상단 정렬이라 더미가 얼굴 바로 아래(높은 위치)에 놓인다 —
+    // 하단 정렬인 P3(아래)·P4(우)처럼 플레이 영역 쪽으로 한 카드 높이만큼 더 내려 위치를 맞춘다.
+    var LExtraDown := 0.0;
+    if (APos = spTop) or (APos = spLeft) then
+    begin
+      LExtraDown := CardSize.Height * Result.Scale * 0.5;
     end;
 
-    Result.Angle := Result.Angle + (Random - 0.5) * 50;   // -25~+25도, 흐트러진 각도
+    var LJitterX := (Random - 0.5) * LAvatar.Width * 0.32;
+    var LJitterY := Random * 8.0;   // 아래쪽으로만 흐트러뜨려 얼굴 침범 방지
+    Result.Target := PointF((LAvatar.Left + LAvatar.Right) / 2 + LJitterX,
+      LAvatar.Bottom + 4 + LCardHalfH + LExtraDown + LJitterY);
+
+    Result.Angle := (Random - 0.5) * 36;   // -18~+18도, 자리 무관 흐트러진 각도
   end;
 
-  // 바닥 AIndex번째(총 ATotal장) 착지 정보 — 중앙에 2행 그리드
+  // 바닥 AIndex번째(총 ATotal장) 착지 정보 — 착지 후 실제 배치(FloorLayout)와 동일한 위치·크기로.
   function FloorFly(const ACard: THwatuCard; const AIndex, ATotal: Integer): TDealFly;
   begin
     Result := Default(TDealFly);
@@ -1309,17 +1372,23 @@ var
     // 2/3인은 기존대로 전부 공개.
     Result.Reveal := (FPlayerCount <> 4) or (AIndex = 0);
     Result.Card := ACard;
-    Result.Scale := 0.7;
     Result.Angle := 0;
-    var CS := CardSize;
-    var LCen := CenterRegion;
-    var LCols := (ATotal + 1) div 2;
-    var LRow := AIndex div LCols;
-    var LCol := AIndex mod LCols;
-    var LMidX := (LCen.Left + LCen.Right) / 2 - CS.Width * 0.8;   // 뒷패(우측)와 안 겹치게 약간 왼쪽
-    var LMidY := (LCen.Top + LCen.Bottom) / 2;
-    Result.Target := PointF(LMidX + (LCol - (LCols - 1) / 2) * CS.Width * 0.7 * 1.12,
-      LMidY + (LRow - 0.5) * CS.Height * 0.7 * 1.12);
+
+    // 착지점을 실제 바닥 배치(FloorLayout)와 정확히 일치시킨다. 예전엔 CenterRegion 기반 임시
+    // 그리드라 딜 중 바닥패가 공동영역 '위'로 벗어났다가 착지 후 아래로 튀어 내려오는 버그가 있었다.
+    var LRects := FloorLayout(FGame.Floor);
+    if (AIndex >= 0) and (AIndex <= High(LRects)) then
+    begin
+      var LR := LRects[AIndex];
+      Result.Scale := LR.Width / CardSize.Width;
+      Result.Target := PointF((LR.Left + LR.Right) / 2, (LR.Top + LR.Bottom) / 2);
+    end
+    else
+    begin
+      Result.Scale := 0.7;
+      var LC := CommonAreaRect;
+      Result.Target := PointF((LC.Left + LC.Right) / 2, (LC.Top + LC.Bottom) / 2);
+    end;
   end;
 
 begin
@@ -1720,6 +1789,14 @@ begin
   begin
     TGostopAudio.Instance.Play('sfx_gwang_sell');
     var LSellerPos := TSeatPos((Ord(FNextStartPos) + FGwang.SellerSeat) mod 4);
+
+    // 내가(물리 좌석=하단) 광을 판 경우 광판 횟수 누적(관전이면 사람 아님)
+    if (LSellerPos = spBottom) and (not FSpectator) then
+    begin
+      Inc(FConfig.GwangSaleCount);
+      SaveSettings;
+    end;
+
     for var LP := 0 to High(FGwang.PayerSeats) do
     begin
       var LPayerPos := TSeatPos((Ord(FNextStartPos) + FGwang.PayerSeats[LP]) mod 4);
@@ -1940,8 +2017,18 @@ begin
 
   // 에이전트 구성(사람 자리는 nil, 나머지는 AI)
   SetLength(FAgents, FGame.PlayerCount);
+  SetLength(FSeatAi, FGame.PlayerCount);   // 쇼당 결정·피드 지정용(사람/재생 자리는 nil)
   for var I := 0 to FGame.PlayerCount - 1 do
   begin
+    FSeatAi[I] := nil;
+    {$IFDEF SIMULATOR}
+    if FReplayActive then
+    begin
+      // 재생: 전 시트를 리플레이 에이전트로(기록된 수를 순서대로 되먹임)
+      FAgents[I] := SimCreateReplayAgent;
+      Continue;
+    end;
+    {$ENDIF}
     if I = FHumanIndex then
     begin
       FAgents[I] := nil;
@@ -1954,6 +2041,7 @@ begin
       LAi.Greed := TGostopCharacters.GreedBias(FSeatAvatar[PhysicalPos(I)]);
       FAiObjects.Add(LAi);
       FAgents[I] := LAi;
+      FSeatAi[I] := LAi;
     end;
   end;
 
@@ -1970,6 +2058,14 @@ begin
     end;
 
     FAutoPlay := False;   // 자동 진행은 이번 판 한정 — 새 판마다 꺼진 채로 시작(사람 자리는 위에서 이미 nil)
+
+    {$IFDEF SIMULATOR}
+    if FReplayActive and (Length(SimReplayRecord.Moves) > 0) then
+    begin
+      // 재생: 선(첫 차례)을 기록 첫 수의 주체로 고정 — 시뮬의 초기 Current 와 일치시켜 딜/수 정렬
+      FGame.Current := SimReplayRecord.Moves[0].Player;
+    end;
+    {$ENDIF}
   end;
 
   // 피박 기준(피값): 2인 맞고 7 이하, 3인 이상 5 이하
@@ -1995,6 +2091,16 @@ begin
   end;
 
   FEngine.PlayerLuck := LLuck;
+
+  {$IFDEF SIMULATOR}
+  if FReplayActive then
+  begin
+    // 재생: 시뮬 기록 조건과 동일하게 맞춰 결정론 재현 — 보너스 뒷패는 자동 보충(대기 없음), 운 보정 없음
+    FEngine.BonusDrawEnabled := False;
+    FEngine.PlayerLuck := [];
+  end;
+  {$ENDIF}
+
   FEngine.OnEvent := procedure(AEvt: TPlayEvent)
     begin
       FTurnEvents.Add(AEvt);
@@ -2015,6 +2121,15 @@ begin
   begin
     FAwaitingGoStop := FGame.Phase = gpAwaitingGoStop;
   end;
+
+  {$IFDEF SIMULATOR}
+  if FReplayActive and AFreshDeal then
+  begin
+    // 재생: 딜된 판을 잠깐 보여준 뒤 시작 — 첫 AI 틱을 5초 뒤로 미룬다(첫 틱에서 정상 속도 복원)
+    FReplayPlayPending := True;
+    FAiTimer.Interval := 5000;
+  end;
+  {$ENDIF}
 
   AfterAction;
 end;
@@ -2406,9 +2521,17 @@ begin
   else
   if (FGame.Current = FHumanIndex) and FAutoPlay then
   begin
-    // 자동 진행: 내 턴이어도 AI 에이전트가 대신 결정하도록 AI 타이머를 그대로 돌린다
-    FStatus := '자동 진행 중...';
-    FAiTimer.Enabled := True;
+    // 자동 진행: 내 턴이어도 AI 에이전트가 대신 결정한다. 고/스톱이면 다이얼로그로 고민 연출 후 결정.
+    if FAwaitingGoStop then
+    begin
+      FStatus := Format('자동 진행 — %d점, 고민 중...', [FEngine.ScoreOf(FGame.Current).Total]);
+      ShowAiGoStopDialog;
+    end
+    else
+    begin
+      FStatus := '자동 진행 중...';
+      FAiTimer.Enabled := True;
+    end;
   end
   else
   if FGame.Current = FHumanIndex then
@@ -2448,8 +2571,17 @@ begin
   end
   else
   begin
-    FStatus := Format('%s 차례...', [FGame.CurrentPlayer.Name]);
-    FAiTimer.Enabled := True;
+    // AI 자리. 고/스톱이면 다이얼로그로 '고민' 연출 후 자동 결정, 아니면 평소대로 AI 타이머 진행.
+    if FAwaitingGoStop then
+    begin
+      FStatus := Format('%s — %d점, 고민 중...', [FGame.CurrentPlayer.Name, FEngine.ScoreOf(FGame.Current).Total]);
+      ShowAiGoStopDialog;
+    end
+    else
+    begin
+      FStatus := Format('%s 차례...', [FGame.CurrentPlayer.Name]);
+      FAiTimer.Enabled := True;
+    end;
   end;
 
   MaybeShowSpeech;
@@ -2478,6 +2610,24 @@ begin
     Exit;
   end;
 
+  {$IFDEF SIMULATOR}
+  if FReplayRestartPending then
+  begin
+    // 부분 판 결과 감상 대기 종료 → 같은 레코드를 처음부터 반복재생
+    FReplayRestartPending := False;
+    FAiTimer.Enabled := False;
+    RestartReplay;
+    Exit;
+  end;
+
+  if FReplayPlayPending then
+  begin
+    // 재생 5초 대기 후 첫 틱 — 정상 속도로 복원하고 이 틱부터 실제 진행
+    FReplayPlayPending := False;
+    FAiTimer.Interval := Round(650 / FGameSpeed);
+  end;
+  {$ENDIF}
+
   if (FGame = nil) or (FGame.Phase = gpFinished)
     or ((FGame.Current = FHumanIndex) and not FAutoPlay) then
   begin
@@ -2494,12 +2644,23 @@ begin
   end;
 
   // AI 쇼당: 이 AI가 쇼당 상황이면 걸기 시도(3인). 대기/해결 후 흐름은 ResolveShodang이 잇는다
-  if (not FShodang.Active) and (not FShodang.Pending) and (FPlayerCount = 3)
+  // 재생 모드에선 쇼당을 걸지 않는다(시뮬 기록은 쇼당 없이 진행 — 걸면 기록과 발산)
+  {$IFDEF SIMULATOR}
+  var LAllowShodang := (not FReplayActive) or FReplayAllowShodang;   // 쇼당 레코드 재생 땐 켜서 UI 발동
+  {$ELSE}
+  const LAllowShodang = True;
+  {$ENDIF}
+  if LAllowShodang and (not FShodang.Active) and (not FShodang.Pending) and (FPlayerCount = 3)
     and (FGame.Phase = gpPlaying) and TShodang.Detect(FGame, FGame.Current).Callable then
   begin
-    FAiTimer.Enabled := False;
-    AiCallShodang(FGame.Current);
-    Exit;
+    // 걸 수 있어도, 그냥 쳐서 이길 것 같으면(ShouldCallShodang=False) 나가리 위험을 안 지고 걸지 않는다.
+    var LCallerAi := AiAt(FGame.Current);
+    if (not Assigned(LCallerAi)) or LCallerAi.ShouldCallShodang(FEngine) then
+    begin
+      FAiTimer.Enabled := False;
+      AiCallShodang(FGame.Current);
+      Exit;
+    end;
   end;
 
   AiExecuteTurn;
@@ -2513,6 +2674,18 @@ begin
     Exit;
   end;
 
+  {$IFDEF SIMULATOR}
+  // 재생 반복: 기록된 수가 다 소진됐는데 게임이 안 끝났으면(쇼당 등 부분 판) 결과를 잠깐 보여준 뒤 재시작.
+  // 단, 쇼당 지점에서 AI가 이어받은 상태(FReplayAiTakeover)면 스톨하지 않고 AI가 자연 종료까지 계속 진행한다.
+  if FReplayActive and (not FReplayAiTakeover) and (SimReplayRemaining = 0) and (not FReplayRestartPending) then
+  begin
+    FReplayRestartPending := True;
+    FAiTimer.Interval := 3000;   // 결과 감상 후 재시작
+    FAiTimer.Enabled := True;
+    Exit;
+  end;
+  {$ENDIF}
+
   FTurnEvents.Clear;
   FEngine.FlipChoiceEnabled := False;   // AI는 자동(값 높은 패)
   var LBefore := FGame.Clone;
@@ -2520,6 +2693,11 @@ begin
   begin
     FAgents[FGame.Current].Act(FEngine);
   end;
+
+  // 카드를 내 3점 이상 도달하면 고/스톱 대기 단계가 된다 — 이 플래그를 세워야 AfterAction의 AI 분기가
+  // ShowAiGoStopDialog('고민' 연출)를 띄운다(누락 시 타이머로 조용히 결정돼 다이얼로그가 안 뜬다).
+  // 고/스톱 결정을 실행한 Act 뒤에는 단계가 바뀌어 자동으로 False가 된다.
+  FAwaitingGoStop := FGame.Phase = gpAwaitingGoStop;
 
   StartTurnAnimation(LBefore,
     procedure
@@ -2765,10 +2943,36 @@ begin
   end;
 end;
 
+// 공동 영역(바닥패·뒷패가 놓이는 판 중앙) — 중앙영역을 사람(P3) 패널 위까지 아래로 확장한다.
+// 플레이트 테두리·바닥패 세로 배치의 기준. x·흔들림은 CenterRegion 을 따른다.
+function TGostopBoard.CommonAreaRect: TRectF;
+begin
+  Result := CenterRegion;
+
+  // 위(P1) 패널은 패널 높이 때문에 자기 좌석 영역 아래로 넘쳐 내려온다 — 그 패널 바닥 아래로
+  // 공동영역 top 을 내려 겹치지 않게 한다(패널은 상단 중앙 폭 [0.21,0.79] 안에 있어 플레이트와 x가 겹침).
+  var LTopClear := PlayerPanelRect(spTop).Bottom + 10;
+  if LTopClear > Result.Top then
+  begin
+    Result.Top := LTopClear;
+  end;
+
+  var LBottom := PlayerPanelRect(spBottom).Top - 14;
+  if LBottom > Result.Bottom then
+  begin
+    Result.Bottom := LBottom;
+  end;
+
+  // 바닥패 위·아래 여백 확보 — 공동영역을 위/아래로 8px씩 확장
+  Result.Top := Result.Top - 8;
+  Result.Bottom := Result.Bottom + 8;
+end;
+
 procedure TGostopBoard.DrawRegion(const ARegion: TRectF; const AHighlight: Boolean);
 begin
-  // 자리 전체를 감싸는 큰 프레임은 세로 기둥에서 빈 여백처럼 보여 균형을 깬다.
-  // 프레임은 더 이상 그리지 않고, 현재 차례 강조는 패널(DrawPlayerPanel)에서 처리한다.
+  // 시트 존은 그리지 않는다 — 세로 기둥에서 빈 여백처럼 보여 균형을 깬다(사용자 결정: 중앙 공동영역만
+  // 강조). 포커테이블식 구분은 DrawCenter 의 공동영역 플레이트로만 표현하고, 현재 차례 강조는
+  // 패널(DrawPlayerPanel)에서 처리한다.
 end;
 
 procedure TGostopBoard.DrawCardRotated(const ACenterX, ACenterY, ACardW, ACardH, AAngle: Single; const AAssetId: string; const ABack: Boolean);
@@ -2806,7 +3010,7 @@ begin
 end;
 
 procedure TGostopBoard.DrawHandList(const AHand: TList<THwatuCard>; const ARegion: TRectF; const AInteractive: Boolean;
-  const ARaiseIds: TArray<string>);
+  const ARaiseIds: TArray<string>; const AScale: Single);
 begin
   if AInteractive then
   begin
@@ -2821,16 +3025,18 @@ begin
   end;
 
   var CS := CardSize;
+  var LW := CS.Width * AScale;
+  var LH := CS.Height * AScale;
   var LOrder := SortedIndices(AHand);
   // 겹쳐서(부채꼴) 표시해 공간 절약 — 오른쪽 카드가 위로 겹침
-  var LStep := Min(CS.Width * 0.62, (ARegion.Width - 20) / LCount);
-  var LStartX := (ARegion.Left + ARegion.Right) / 2 - (LStep * (LCount - 1) + CS.Width) / 2;
-  var LY := ARegion.Bottom - CS.Height - 8;
+  var LStep := Min(LW * 0.62, (ARegion.Width - 20) / LCount);
+  var LStartX := (ARegion.Left + ARegion.Right) / 2 - (LStep * (LCount - 1) + LW) / 2;
+  var LY := ARegion.Bottom - LH - 8;
 
   for var D := 0 to LCount - 1 do
   begin
     var LRealIdx := LOrder[D];
-    var LR := RectF(LStartX + D * LStep, LY, LStartX + D * LStep + CS.Width, LY + CS.Height);
+    var LR := RectF(LStartX + D * LStep, LY, LStartX + D * LStep + LW, LY + LH);
     if AInteractive then
     begin
       FHandRects.Add(LR);
@@ -2840,7 +3046,7 @@ begin
     var LDrawR := LR;
     if AInteractive and (D = FHoverHand) then
     begin
-      LDrawR.Offset(0, -CS.Height * 0.16);
+      LDrawR.Offset(0, -LH * 0.16);
     end;
 
     // 지정된 패(예: 팔 수 있는 광·족보패)는 살짝 위로 들어 보여준다
@@ -2848,7 +3054,7 @@ begin
     begin
       if LRaiseId = AHand[LRealIdx].AssetId then
       begin
-        LDrawR.Offset(0, -CS.Height * 0.15);
+        LDrawR.Offset(0, -LH * 0.15);
         Break;
       end;
     end;
@@ -2878,9 +3084,9 @@ begin
   var LCardsL := LPanel.Right + 14;
   var LCardsR := ARegion.Right - 6;
 
-  // 손패(앞면) — 오른쪽 영역 하단에 부채
+  // 손패(앞면) — 오른쪽 영역 하단에 부채. 살짝 축소해 먹은패가 공동영역을 침범하지 않게 한다.
   var LHandRegion := RectF(LCardsL, ARegion.Top, LCardsR + 6, ARegion.Bottom);
-  DrawHandList(RState.Player(FHumanIndex).Hand, LHandRegion, not Assigned(FTurnAnim));
+  DrawHandList(RState.Player(FHumanIndex).Hand, LHandRegion, not Assigned(FTurnAnim), nil, HUMAN_HAND_SCALE);
 
   // 먹은패 — 손패 위 촘촘 가로 부채. 배치값은 CapturedFanSpec 한 곳에서만 계산한다
   var LSpec := CapturedFanSpec(spBottom, True);
@@ -3115,19 +3321,31 @@ begin
   LModel.Muted := LAudio.Muted;
   LModel.Volume := LAudio.Volume;
   LModel.MousePos := FMousePos;
-  // 내 프로필: 아바타 + 총전적·승률(관전이면 아바타 없음)
-  if not FSpectator then
-  begin
-    LModel.AvatarBmp := NormalAvatarBitmap(FSeatAvatar[spBottom]);
-  end;
+  // 내 프로필: 아바타 + 총전적·승률. 프로필은 '나' 정보이므로 관전 여부와 무관하게 내가 고른
+  // 아바타(FHumanAvatarIdx)를 쓴다(관전 시 하단석은 AI라 그걸 쓰면 안 됨).
+  LModel.AvatarBmp := NormalAvatarBitmap(FHumanAvatarIdx);
   LModel.Wins := FConfig.Wins;
   LModel.Losses := FConfig.Losses;
   LModel.WinRate := FConfig.WinRate;
+  LModel.Deaths := FConfig.RefillCount;
+  LModel.GwangSales := FConfig.GwangSaleCount;
   // 호버 판정용 입력 가능 상태(IsHot 과 동일 조건 — 애니 중이면 호버 끔)
   LModel.InputEnabled := (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing);
 
   var LHit := TControlBarRender.Draw(Canvas, LModel);
+
+  // 로고 마크: 타이틀과 동일한 화투 3장(고도리) 미니 부채꼴을 실제 카드 이미지로 그린다.
+  var LMark := LHit.LogoMark;
+  var LMCx := (LMark.Left + LMark.Right) / 2;
+  var LMCy := (LMark.Top + LMark.Bottom) / 2;
+  var LLW := 17.0;
+  var LLH := 26.0;
+  DrawCardRotated(LMCx - 7, LMCy + 1, LLW, LLH, -16, 'february_tane', False);
+  DrawCardRotated(LMCx + 7, LMCy + 1, LLW, LLH, 16, 'august_tane', False);
+  DrawCardRotated(LMCx, LMCy, LLW, LLH, 0, 'april_tane', False);
+
   FCreditRect := LHit.Logo;   // 로고가 GitHub 링크를 겸한다
+  FHomeRect := LHit.Home;
   FBtnPauseBar := LHit.Pause;
   FBtnAutoBar := LHit.Auto;
   FMuteRect := LHit.Mute;
@@ -3651,6 +3869,50 @@ begin
   NewGame(FSetupCount, FConfig.AiSkill);
 end;
 
+{$IFDEF SIMULATOR}
+function TGostopBoard.StartReplayFromFile(const APath: string): Boolean;
+begin
+  Result := SimLoadReplay(APath);
+  if not Result then
+  begin
+    Exit;
+  end;
+
+  var LRec := SimReplayRecord;
+  var LCount := EnsureRange(LRec.PlayerCount, 2, 3);   // 재생은 2/3인만(4인 미기록)
+
+  FReplayActive := True;
+  FReplayPath := APath;           // 반복재생 재시작용
+  FReplayRestartPending := False;
+  FReplayAiTakeover := False;     // 매 재생 시작 시 리셋(쇼당 지점에서 다시 켠다)
+  FReplayAllowShodang := SameText(LRec.TargetSituation, '쇼당');   // 쇼당 레코드면 쇼당 UI 발동 허용
+  FSpectator := True;             // 관전(사람 없음, 전 시트 리플레이 에이전트)
+  FSetupHumanRow := -1;
+  FSetupCount := LCount;
+  FConfig.AiSkill := LRec.AiSkill;
+  FHumanAvatarIdx := -1;
+
+  // 관전 좌석 배치 + 자리별 난이도(에이전트는 리플레이로 교체되나 표시·운 계산 필드는 채워 둔다)
+  FRowPos := TSeatMapping.RowPositions(LCount, -1);
+  for var R := 0 to LCount - 1 do
+  begin
+    FSeatSkill[FRowPos[R]] := LRec.AiSkill;
+  end;
+
+  FSeatAvatar[spBottom] := -1;   // NewGame이 AssignAvatars로 아바타를 채우도록 유도
+  NewGame(LCount, LRec.AiSkill);
+end;
+
+// 반복재생: 같은 레코드를 처음부터 다시 재생한다(재생 큐 커서 리셋 + 덱 재주입은 StartReplayFromFile이 처리).
+procedure TGostopBoard.RestartReplay;
+begin
+  if FReplayPath <> '' then
+  begin
+    StartReplayFromFile(FReplayPath);
+  end;
+end;
+{$ENDIF}
+
 // 타이틀 메뉴(게임 없음 상태): 로고 + 이어하기/새게임/끝내기 3버튼
 procedure TGostopBoard.DrawTitleMenu;
 begin
@@ -3796,11 +4058,15 @@ begin
   // FGame이 아직 없어도(4인은 협상 완료 전까지 FGame=nil) 셔플·딜·협상 중엔 이미 표시해야 한다.
   if ((FGame <> nil) or FDealing or FShuffling or FNegotiating) and (LogicalSeatOf(APos) = 0) then
   begin
-    // 정사각 영역에 원을 그려야 찌그러지지 않는다(예전엔 24x20 둥근 사각형이라 타원처럼 보였다)
-    const SEON_D = 24.0;
+    // 정사각 영역에 원을 그려야 찌그러지지 않는다(예전엔 24x20 둥근 사각형이라 타원처럼 보였다).
+    // 짙은 마룬 바탕 → 빨강 원 → 흰 테두리를 겹쳐 작은 원의 가장자리 계단을 완화(매끈하게).
+    const SEON_D = 25.0;
     var LSB := RectF(LBox.Left + 3, LBox.Top + 3, LBox.Left + 3 + SEON_D, LBox.Top + 3 + SEON_D);
-    Canvas.FillCircle(LSB, $FFD32F2F);
-    Canvas.StrokeCircle(LSB, TAlphaColors.White, 1);
+    Canvas.FillCircle(LSB, $FF7E1616);
+    var LSBIn := LSB;
+    LSBIn.Inflate(-1.4, -1.4);
+    Canvas.FillCircle(LSBIn, $FFD32F2F);
+    Canvas.StrokeCircle(LSB, TAlphaColors.White, 1.4);
     DrawLabel(LSB, '선', TAlphaColors.White, 12);
   end;
 
@@ -4036,10 +4302,20 @@ begin
   end;
 
   var CS := CardSize;
-  var LRegion := CenterRegion;
+  var LRegion := CommonAreaRect;   // 사람(P3) 위까지 확장된 공동영역
   var LOrder := SortedIndices(AFloor);
 
-  // 월별 개수 — 같은 월이 3장 이상일 때만 포갠다(2장은 그냥 벌려 그림)
+  // 오른쪽 뒷패 공간 확보(스톡 있을 때만) — 바닥패는 그 왼쪽 영역에 가로 중앙 배치
+  var LDeckReserve := 0.0;
+  if RState.Stock.Count > 0 then
+  begin
+    LDeckReserve := CS.Width + 24;
+  end;
+
+  var LFloorLeft := LRegion.Left;
+  var LFloorRight := LRegion.Right - LDeckReserve;
+  var LFloorCX := (LFloorLeft + LFloorRight) / 2;
+
   var LMonthCount := TDictionary<Integer, Integer>.Create;
   try
     for var LCard in AFloor do
@@ -4049,67 +4325,109 @@ begin
       LMonthCount.AddOrSetValue(LCard.Month, LC + 1);
     end;
 
-    var LStackStep := CS.Width * 0.26;   // 3장+ 겹침 간격
-    var LColStep := CS.Width + 6;        // 벌림 간격
-    var LXs: TArray<Single>;
-    var LYo: TArray<Single>;
-    SetLength(LXs, LCount);
-    SetLength(LYo, LCount);
-
-    var LCurX := 0.0;
-    var LGroupPos := 0;
+    // 슬롯(열) 구성: 같은 월 3장 이상(뻑 등)은 한 열에 겹쳐 쌓고, 나머지는 각자 한 열.
+    // (뒤집기 선택 대기 중엔 후보를 명확히 고르도록 겹치지 않게 각자 한 열)
+    var LSlots: TArray<TArray<Integer>>;
     for var D := 0 to LCount - 1 do
     begin
-      if D = 0 then
+      var LMonth := AFloor[LOrder[D]].Month;
+      var LStack := (Length(LSlots) > 0) and (D > 0) and (LMonth = AFloor[LOrder[D - 1]].Month)
+        and (LMonthCount[LMonth] >= 3) and (not FChoice.FlipActive);
+      if LStack then
       begin
-        LCurX := 0;
-        LGroupPos := 0;
+        LSlots[High(LSlots)] := LSlots[High(LSlots)] + [LOrder[D]];
       end
       else
       begin
-        var LMonth := AFloor[LOrder[D]].Month;
-        // 뒤집기 선택 대기 중엔 후보를 명확히 고르도록 겹치지 않고 펼친다
-        var LStack := (LMonth = AFloor[LOrder[D - 1]].Month) and (LMonthCount[LMonth] >= 3) and (not FChoice.FlipActive);
-        if LStack then
-        begin
-          LCurX := LCurX + LStackStep;
-          Inc(LGroupPos);
-        end
-        else
-        begin
-          LCurX := LCurX + LColStep;
-          LGroupPos := 0;
-        end;
+        LSlots := LSlots + [TArray<Integer>.Create(LOrder[D])];
       end;
-
-      LXs[D] := LCurX;
-      LYo[D] := LGroupPos * 4;
     end;
 
-    var LFloorW := LXs[LCount - 1] + CS.Width;
-    if LFloorW > LRegion.Width * 0.72 then
+    var LStackStep := CS.Width * 0.26;   // 3장+ 겹침 간격
+    var LGap := 6.0;                     // 슬롯(열) 사이 간격
+    var LRowGap := 10.0;                 // 두 줄 사이 간격
+    var LNSlots := Length(LSlots);
+
+    // 슬롯 폭(겹침 반영)
+    var LSlotW: TArray<Single>;
+    SetLength(LSlotW, LNSlots);
+    for var S := 0 to LNSlots - 1 do
     begin
-      var LScale := (LRegion.Width * 0.72) / LFloorW;
-      for var D := 0 to LCount - 1 do
+      LSlotW[S] := CS.Width + (Length(LSlots[S]) - 1) * LStackStep;
+    end;
+
+    // 행 분배: 바닥이 6장 이상이면 두 줄(앞쪽 슬롯이 윗줄)
+    var LRows := 1;
+    var LRow0N := LNSlots;
+    if LCount >= 6 then
+    begin
+      LRows := 2;
+      LRow0N := (LNSlots + 1) div 2;
+    end;
+
+    // 행별 폭 계산
+    var LRow0W := 0.0;
+    for var S := 0 to LRow0N - 1 do
+    begin
+      LRow0W := LRow0W + LSlotW[S];
+      if S > 0 then
       begin
-        LXs[D] := LXs[D] * LScale;
+        LRow0W := LRow0W + LGap;
+      end;
+    end;
+
+    var LRow1W := 0.0;
+    for var S := LRow0N to LNSlots - 1 do
+    begin
+      LRow1W := LRow1W + LSlotW[S];
+      if S > LRow0N then
+      begin
+        LRow1W := LRow1W + LGap;
+      end;
+    end;
+
+    // 가용폭에 맞춰 축소 스케일
+    var LMaxRowW := Max(LRow0W, LRow1W);
+    var LAvailW := (LFloorRight - LFloorLeft) * 0.96;
+    var LScale := 1.0;
+    if (LMaxRowW > LAvailW) and (LMaxRowW > 0) then
+    begin
+      LScale := LAvailW / LMaxRowW;
+    end;
+
+    var LCW := CS.Width * LScale;
+    var LCH := CS.Height * LScale;
+
+    // 세로: 블록을 공동영역 중앙에 둔다(두 줄이면 위·아래 여백이 같아진다)
+    var LBlockH := LRows * LCH + (LRows - 1) * LRowGap;
+    var LBlockTop := (LRegion.Top + LRegion.Bottom) / 2 - LBlockH / 2;
+
+    for var RowIdx := 0 to LRows - 1 do
+    begin
+      var LFirst := 0;
+      var LLast := LRow0N - 1;
+      var LRowW := LRow0W * LScale;
+      if RowIdx = 1 then
+      begin
+        LFirst := LRow0N;
+        LLast := LNSlots - 1;
+        LRowW := LRow1W * LScale;
       end;
 
-      LFloorW := LXs[LCount - 1] + CS.Width;
-    end;
+      var LRowTop := LBlockTop + RowIdx * (LCH + LRowGap);
+      var LX := LFloorCX - LRowW / 2;
+      for var S := LFirst to LLast do
+      begin
+        for var K := 0 to High(LSlots[S]) do
+        begin
+          var LReal := LSlots[S][K];
+          var LCardX := LX + K * LStackStep * LScale;
+          var LCardY := LRowTop + K * 4 * LScale;
+          Result[LReal] := RectF(LCardX, LCardY, LCardX + LCW, LCardY + LCH);
+        end;
 
-    // 뒷패 폭까지 고려해 가운데 정렬
-    var LGroupW := LFloorW;
-    if RState.Stock.Count > 0 then
-    begin
-      LGroupW := LGroupW + CS.Width * 0.5 + CS.Width;
-    end;
-
-    var LStartX := (LRegion.Left + LRegion.Right) / 2 - LGroupW / 2;
-    var LY := (LRegion.Top + LRegion.Bottom) / 2 - CS.Height / 2;
-    for var D := 0 to LCount - 1 do
-    begin
-      Result[LOrder[D]] := RectF(LStartX + LXs[D], LY + LYo[D], LStartX + LXs[D] + CS.Width, LY + LYo[D] + CS.Height);
+        LX := LX + LSlotW[S] * LScale + LGap;
+      end;
     end;
   finally
     LMonthCount.Free;
@@ -4133,6 +4451,16 @@ end;
 
 // IsCapturedAsset/FloorMonthCenter 는 TTurnAnimation(Gostop.Board.Animation.Turn)으로 이동 — 턴 애니 전용.
 
+// 공동 영역(바닥패·뒷패가 놓이는 '판 중앙') 플레이트 — 시트 존과 구분되게 살짝 밝은 톤 + 금 테두리.
+// 게임 중에는 바닥패 유무와 무관하게 항상 그린다(PaintGame 이 단계와 관계없이 먼저 호출).
+procedure TGostopBoard.DrawCommonArea;
+begin
+  var LPlate := CommonAreaRect;
+  LPlate.Inflate(-6, -4);
+  Canvas.FillRound(LPlate, 22, TAlphaColor($10FFFFFF));
+  Canvas.StrokeRound(LPlate, 22, TAlphaColor($3EC9A24B), 1.4);
+end;
+
 procedure TGostopBoard.DrawCenter(const ARegion: TRectF);
 begin
   var CS := CardSize;
@@ -4141,8 +4469,6 @@ begin
   FFloorIndexMap.Clear;
 
   var LLayout := FloorLayout(LFloor);
-  var LMaxRight := ARegion.Left;
-  var LY := (ARegion.Top + ARegion.Bottom) / 2 - CS.Height / 2;
 
   // 바닥 카드(정렬 순으로 그려 겹침 z-order 유지)
   if LFloor.Count > 0 then
@@ -4155,10 +4481,6 @@ begin
       FFloorRects.Add(LR);
       FFloorIndexMap.Add(LRealIdx);
       DrawFront(LR, LFloor[LRealIdx].AssetId);
-      if LR.Right > LMaxRight then
-      begin
-        LMaxRight := LR.Right;
-      end;
 
       var LHighlight := FChoice.FloorActive and (LFloor[LRealIdx].Month = FChoice.Month);
       if FChoice.FlipActive and ((LFloor[LRealIdx].AssetId = FChoice.FlipAssets[0]) or (LFloor[LRealIdx].AssetId = FChoice.FlipAssets[1])) then
@@ -4173,24 +4495,19 @@ begin
     end;
   end;
 
-  // 뒷패 — 바닥 오른쪽에 인접, 여러 장 겹쳐 두께 표현
+  // 뒷패 — 공동영역 오른쪽에 고정(오른쪽 여백 10px), 세로는 가운데 정렬(바닥패 장수·배치와 무관)
   if RState.Stock.Count > 0 then
   begin
-    var LStockX: Single;
-    if LFloor.Count > 0 then
-    begin
-      LStockX := LMaxRight + CS.Width * 0.5;
-    end
-    else
-    begin
-      LStockX := (ARegion.Left + ARegion.Right) / 2 - CS.Width / 2;
-    end;
-
+    var LCommon := CommonAreaRect;
     var LLayers := Min(RState.Stock.Count, 6);
+    // 겹친 층이 오른쪽으로 (LLayers-1)*2 만큼 삐져나가므로, 맨 오른쪽 층이 여백 10px가 되도록 역산
+    var LStockX := LCommon.Right - 10 - CS.Width - (LLayers - 1) * 2.0;
+    var LDeckY := (LCommon.Top + LCommon.Bottom) / 2 - CS.Height / 2;
+
     for var I := LLayers - 1 downto 0 do
     begin
       var LOff := I * 2.0;
-      DrawBack(RectF(LStockX + LOff, LY + LOff, LStockX + LOff + CS.Width, LY + LOff + CS.Height));
+      DrawBack(RectF(LStockX + LOff, LDeckY + LOff, LStockX + LOff + CS.Width, LDeckY + LOff + CS.Height));
     end;
   end;
 end;
@@ -4283,6 +4600,18 @@ begin
     FGameOverDlg.Visible := False;
   end;
 
+  {$IFDEF SIMULATOR}
+  if FReplayActive then
+  begin
+    // 재생: '다음 판' 대신 같은 레코드를 처음부터 반복재생. 이 콜백(카운트다운/버튼) 안에서 곧바로
+    // NewGame(ClearGame 포함)을 부르면 재진입 문제가 있으므로, 타이머로 다음 틱에 재시작한다.
+    FReplayRestartPending := True;
+    FAiTimer.Interval := 100;
+    FAiTimer.Enabled := True;
+    Exit;
+  end;
+  {$ENDIF}
+
   var LStartPos := spTop;
   if FGame.Winner >= 0 then
   begin
@@ -4345,6 +4674,7 @@ begin
     LRows[I].IsWinner := LSrc.IsWinner;
     LRows[I].HasAmount := LSrc.HasAmount;
     LRows[I].Amount := LSrc.Amount;
+    LRows[I].Points := LSrc.Points;
     LRows[I].BalanceAfter := LSrc.BalanceAfter;
     LRows[I].Flags := LSrc.Flags;
     LRows[I].ScoreParts := LSrc.ScoreParts;
@@ -4397,7 +4727,7 @@ begin
     FGoStopDlg.Align := TAlignLayout.Contents;   // 보드 전체를 덮는 모달 오버레이
   end;
 
-  FGoStopDlg.Present(FEngine.ScoreOf(FHumanIndex).Total,
+  FGoStopDlg.Present(FEngine.ScoreOf(FHumanIndex).Total, FRoster.DilemmaBitmap(FHumanAvatarIdx),
     procedure
     begin
       HumanGo;
@@ -4405,6 +4735,27 @@ begin
     procedure
     begin
       HumanStop;
+    end);
+end;
+
+// AI(또는 자동진행) 자리의 고·스톱: 같은 다이얼로그로 '고민'을 잠깐 연출한 뒤(버튼 없이), 정해진 시간이
+// 지나면 실제 결정(AiExecuteTurn)을 잇는다. 그동안 AI 타이머는 멈춰 있고, 다이얼로그 고민 타이머가 진행을 몬다.
+procedure TGostopBoard.ShowAiGoStopDialog;
+begin
+  if FGoStopDlg = nil then
+  begin
+    FGoStopDlg := TGoStopPromptDialog.Create(Self);   // Owner=보드(자동 해제)
+    FGoStopDlg.Parent := Self;                   // Parent 먼저 지정
+    FGoStopDlg.Align := TAlignLayout.Contents;   // 보드 전체를 덮는 모달 오버레이
+  end;
+
+  FAiTimer.Enabled := False;
+  var LSeat := PhysicalPos(FGame.Current);
+  FGoStopDlg.PresentAI(FEngine.ScoreOf(FGame.Current).Total, FRoster.DilemmaBitmap(FSeatAvatar[LSeat]), 1600,
+    procedure
+    begin
+      FGoStopDlg.Visible := False;
+      AiExecuteTurn;   // AI가 실제 고/스톱 결정 + 애니 → AfterAction 으로 흐름 지속
     end);
 end;
 
@@ -4445,7 +4796,7 @@ begin
     end;
   end;
 
-  var LBarRects: TArray<TRectF> := [FBtnPauseBar, FBtnAutoBar, FMuteRect, FVolTrackRect, FSpeedRect, FSpeedResetRect, FCreditRect];
+  var LBarRects: TArray<TRectF> := [FHomeRect, FBtnPauseBar, FBtnAutoBar, FMuteRect, FVolTrackRect, FSpeedRect, FSpeedResetRect, FCreditRect];
   for var LRect in LBarRects do
   begin
     if LRect.Contains(APoint) then
@@ -4484,13 +4835,40 @@ begin
     IsHot(ARect), IsPressed(ARect));
 end;
 
+// 게임 인덱스의 AI 객체(사람/재생 자리는 nil). 쇼당 결정·피드 지정에 쓴다.
+function TGostopBoard.AiAt(const AIndex: Integer): TAiPlayer;
+begin
+  if (AIndex >= 0) and (AIndex <= High(FSeatAi)) then
+  begin
+    Result := FSeatAi[AIndex];
+  end
+  else
+  begin
+    Result := nil;
+  end;
+end;
+
+// AI 응답자의 쇼당 수락/거절 결정(몬테카를로). AI 객체가 없으면(방어) 기존 랜덤으로 대체.
+function TGostopBoard.AiShodangAccept(const AResponder, ACaller, AOther: Integer): Boolean;
+begin
+  var LAi := AiAt(AResponder);
+  if Assigned(LAi) and Assigned(FEngine) then
+  begin
+    Result := LAi.DecideShodangAccept(FEngine, AResponder, ACaller, AOther);
+  end
+  else
+  begin
+    Result := Random(100) < 60;
+  end;
+end;
+
 // 사람이 지금 쇼당을 걸 수 있는가(3인·내 차례·손패로 두 상대 완성 위협)
 function TGostopBoard.HumanCanShodang: Boolean;
 begin
   Result := False;
-  if FShodang.Active or FSpectator or (FPlayerCount <> 3) or (FGame = nil) then
+  if FShodang.Active or FShodang.Pending or FSpectator or (FPlayerCount <> 3) or (FGame = nil) then
   begin
-    Exit;
+    Exit;   // 이미 쇼당 진행/연출 중이면 버튼을 숨긴다(상황 해소 시 자동 제거)
   end;
 
   if Assigned(FTurnAnim) or (FHumanIndex < 0) then
@@ -4506,18 +4884,28 @@ begin
   Result := TShodang.Detect(FGame, FHumanIndex).Callable;
 end;
 
-// 사람 차례에 쇼당 가능하면 '쇼당!' 버튼을 제시
+// 사람 차례에 쇼당 가능하면 손패(부채) 오른쪽 끝 옆에 '쇼당!' 버튼을 제시(상황 해소 시 HumanCanShodang이
+// False가 되어 자동 제거). 크기는 손패 카드 높이에 비례해 DPI/스케일에 따라간다.
 procedure TGostopBoard.DrawShodangButton;
 begin
   FBtnShodang := TRectF.Empty;
-  if not HumanCanShodang then
+  if not HumanCanShodang or (FHandRects.Count = 0) then
   begin
     Exit;
   end;
 
-  var LW := 150.0;
-  var LH := 46.0;
-  FBtnShodang := RectF(Width / 2 - LW / 2, Height * 0.545, Width / 2 + LW / 2, Height * 0.545 + LH);
+  var LLast := FHandRects[FHandRects.Count - 1];   // 맨 오른쪽 손패
+  var LH := LLast.Height * 0.6;
+  var LW := LH * 2.0;
+  var LGap := LLast.Width * 0.18;
+  var LLeft := LLast.Right + LGap;
+  if LLeft + LW > Width - 6 then
+  begin
+    LLeft := Width - 6 - LW;   // 보드 우측을 넘으면 가장자리에 붙인다
+  end;
+
+  var LTop := LLast.Top + (LLast.Height - LH) / 2;
+  FBtnShodang := RectF(LLeft, LTop, LLeft + LW, LTop + LH);
 
   var LColor: TAlphaColor := $FFB8860B;
   var LFillR := FBtnShodang;
@@ -4532,9 +4920,9 @@ begin
     LColor := AdjustColor(LColor, 24);
   end;
 
-  Canvas.FillRound(LFillR, 10, LColor);
-  Canvas.StrokeRound(LFillR, 10, TAlphaColors.White, 2);
-  DrawLabel(LFillR, '쇼당!', TAlphaColors.White, 22);
+  Canvas.FillRound(LFillR, 8, LColor);
+  Canvas.StrokeRound(LFillR, 8, TAlphaColors.White, 2);
+  DrawLabel(LFillR, '쇼당!', TAlphaColors.White, LH * 0.42);
 end;
 
 // 두 상대의 게임 인덱스(ACaller 제외)
@@ -4570,13 +4958,22 @@ begin
       end;
   else
     begin
-      // 한 명 수락 → 그 사람을 밀어줌, 거절자는 독박 대기
+      // 한 명 수락 → 그 사람을 밀어줌(계속 진행). 독박은 아직 확정이 아니다 — 남은 판을 다 친 뒤
+      // 수락자가 실제로 이겨야 거절자가 독박이다(정산 시 ApplyDokbak가 승자=수락자일 때만 재분배).
+      // 따라서 여기서는 '밀어주기·계속 진행'만 알리고 '독박'을 미리 선언하지 않는다.
       FShodang.Active := True;
       FShodang.Caller := LDecision.Caller;
       FShodang.Accepter := LDecision.Accepter;
       FShodang.Decliner := LDecision.Decliner;
-      QueueEffect(Format('쇼당! %s 수락 — %s 독박',
-        [FGame.Player(LDecision.Accepter).Name, FGame.Player(LDecision.Decliner).Name]));
+      QueueEffect('쇼당 안받음~');
+
+      // 밀어주기: 호출자가 AI면 이후 자기 득점 대신 수락자의 승리를 돕는 플레이(피드)를 한다.
+      // 판이 끝나거나 새 판이 시작되면 AI 객체가 재생성되므로 남은 판 동안만 유효하다.
+      var LCallerAi := AiAt(LDecision.Caller);
+      if Assigned(LCallerAi) then
+      begin
+        LCallerAi.FeedTarget := LDecision.Accepter;
+      end;
     end;
   end;
 
@@ -4591,7 +4988,7 @@ begin
   end;
 end;
 
-// 사람이 쇼당을 건다(버튼) → 두 상대(AI) 자동 결정 후 종합
+// 사람이 쇼당을 건다(버튼) → 사람이 캐일러가 되어 흔들기 선언, 두 AI 상대가 순차 고민 후 종합
 procedure TGostopBoard.HumanCallShodang;
 begin
   if not HumanCanShodang then
@@ -4600,76 +4997,93 @@ begin
   end;
 
   TGostopAudio.Instance.Play('sfx_negotiate');
-  var LOpps := ShodangOpps(FGame, FHumanIndex);
-  ResolveShodang(FHumanIndex, LOpps[0], LOpps[1], Random(100) < 60, Random(100) < 60);
+  ShowShodangFlow(FHumanIndex);
 end;
 
-// AI가 쇼당을 건다: 사람이 상대면 수락/거절 다이얼로그, 관전(전원 AI)이면 자동 종합
+// AI가 쇼당을 건다. 사람이 상대면 사람은 버튼으로, AI 상대는 자동으로 순차 고민한다(ShowShodangFlow가 공통 처리).
 procedure TGostopBoard.AiCallShodang(const ACaller: Integer);
 begin
   TGostopAudio.Instance.Play('sfx_negotiate');
-  var LOpps := ShodangOpps(FGame, ACaller);
 
-  var LHumanIsOpp := (not FSpectator) and (FHumanIndex >= 0)
-    and ((LOpps[0] = FHumanIndex) or (LOpps[1] = FHumanIndex));
-
-  if LHumanIsOpp then
+  {$IFDEF SIMULATOR}
+  if FReplayActive then
   begin
-    // 다른 상대(AI)는 선결정, 사람은 다이얼로그로 결정 대기
-    var LAiOpp := LOpps[0];
-    if LOpps[0] = FHumanIndex then
-    begin
-      LAiOpp := LOpps[1];
-    end;
+    // 재생: 이 지점부터 실제 AI가 이어받아 수락/거절(MC)·이후 진행(밀어주기 피드 등)을 수행하게 한다.
+    // (레코드는 쇼당 성립까지만 담겨 있어 더 되먹일 수가 없다.)
+    InstallReplayAiTakeover;
+  end;
+  {$ENDIF}
 
-    FShodang.Pending := True;
-    FShodang.PendCaller := ACaller;
-    FShodang.PendAiOpp := LAiOpp;
-    FShodang.PendAiAccept := Random(100) < 60;
+  ShowShodangFlow(ACaller);
+  if Assigned(FOnStateChanged) then
+  begin
+    FOnStateChanged(Self);
+  end;
+end;
 
-    // 공개할 위협 패
-    FShodang.Cards := nil;
-    var LDet := TShodang.Detect(FGame, ACaller);
-    for var LT in LDet.Threats do
-    begin
-      FShodang.Cards := FShodang.Cards + [LT.CardId];
-    end;
+{$IFDEF SIMULATOR}
+// 재생 쇼당 지점 도달: 전 좌석을 실제 AI로 교체해 이 지점부터 게임을 이어받게 한다. 레코드는 쇼당
+// 성립까지만 담겨 있어 더 되먹일 수(move)가 없으므로, 쇼당 수락/거절(MC)과 그 뒤 진행(밀어주기 피드 등)을
+// 실제 AI가 수행하게 한다. 기록 소진 스톨은 무시하고(FReplayAiTakeover) 자연 종료 후 반복재생으로 재시작한다.
+procedure TGostopBoard.InstallReplayAiTakeover;
+begin
+  if FReplayAiTakeover then
+  begin
+    Exit;   // 이미 이어받음
+  end;
 
-    ShowShodangDialog;
-    if Assigned(FOnStateChanged) then
-    begin
-      FOnStateChanged(Self);
-    end;
+  for var I := 0 to FGame.PlayerCount - 1 do
+  begin
+    var LAi := TAiPlayer.Create(FSeatSkill[PhysicalPos(I)], UInt64(555555555 + I * 2654435761));
+    LAi.GoBias := TGostopCharacters.NerveBias(FSeatAvatar[PhysicalPos(I)]);
+    LAi.Greed := TGostopCharacters.GreedBias(FSeatAvatar[PhysicalPos(I)]);
+    FAiObjects.Add(LAi);
+    FAgents[I] := LAi;
+    FSeatAi[I] := LAi;
+  end;
+
+  FReplayAiTakeover := True;
+end;
+{$ENDIF}
+
+// 쇼당 순차 연출(캐일러가 사람이든 AI든 공통). 거는 자가 쇼당패를 흔들며 "쇼당!"을 선언한 뒤,
+// 두 응답자를 시트(게임 인덱스) 순서로 하나씩 고민시킨다. 응답자가 사람이면 [받기]/[거절] 버튼으로 실제
+// 응답, AI면 잠깐 고민 후 자동(결정은 그 자리에서 MC로 계산·숨김 — 다른 응답자가 미리 못 보게). 둘 다
+// 응답하면 ResolveShodang으로 종합. 재생(관전)에선 두 응답자 모두 AI라 전부 자동으로 흘러간다.
+procedure TGostopBoard.ShowShodangFlow(const ACaller: Integer);
+var
+  LCaller: Integer;   // 아래 중첩 클로저가 캡처하므로 전부 var 블록 선언
+  LCW: Single;
+  LCH: Single;
+  LCallerName: string;
+  LR1: Integer;
+  LR2: Integer;
+  LAcc1: Boolean;
+  LAcc2: Boolean;
+  LPresent: TProc<Integer, TProc<Boolean>>;   // 한 응답자를 제시하고 결정(Boolean=수락)을 콜백
+begin
+  LCaller := ACaller;
+  var LOpps := ShodangOpps(FGame, LCaller);
+  // 응답 순서: 게임 인덱스 오름차순(시트 순)
+  if LOpps[0] <= LOpps[1] then
+  begin
+    LR1 := LOpps[0];
+    LR2 := LOpps[1];
   end
   else
   begin
-    // 전원 AI: 둘 다 자동
-    ResolveShodang(ACaller, LOpps[0], LOpps[1], Random(100) < 60, Random(100) < 60);
+    LR1 := LOpps[1];
+    LR2 := LOpps[0];
   end;
-end;
 
-// 사람이 AI 쇼당에 수락/거절 응답
-procedure TGostopBoard.HumanRespondShodang(const AAccept: Boolean);
-begin
-  if not FShodang.Pending then
+  // 공개할 위협 패
+  FShodang.Cards := nil;
+  var LDet := TShodang.Detect(FGame, LCaller);
+  for var LT in LDet.Threats do
   begin
-    Exit;
+    FShodang.Cards := FShodang.Cards + [LT.CardId];
   end;
 
-  FShodang.Pending := False;
-  if Assigned(FShodangDlg) then
-  begin
-    FShodangDlg.Visible := False;
-  end;
-
-  ResolveShodang(FShodang.PendCaller, FHumanIndex, FShodang.PendAiOpp, AAccept, FShodang.PendAiAccept);
-end;
-
-// AI 쇼당 → 사람에게 수락/거절 묻는 표준 다이얼로그(공개 패 + [받기][거절])
-// 쇼당 수락/거절 다이얼로그를 공개 위협 패와 함께 띄운다(최초 1회 생성). 결과는 HumanRespondShodang
-// 콜백으로 돌아온다. 숨김은 HumanRespondShodang(응답)과 ClearGame(판 정리)에서 처리한다.
-procedure TGostopBoard.ShowShodangDialog;
-begin
   if FShodangDlg = nil then
   begin
     FShodangDlg := TShodangDialog.Create(Self);   // Owner=보드(자동 해제)
@@ -4678,10 +5092,65 @@ begin
   end;
 
   var LCS := CardSize;
-  FShodangDlg.Present(FGame.Player(FShodang.PendCaller).Name, FShodang.Cards, LCS.Width, LCS.Height, FImages,
-    procedure(AAccept: Boolean)
+  LCW := LCS.Width;
+  LCH := LCS.Height;
+  LCallerName := FGame.Player(LCaller).Name;
+  FShodang.Pending := True;
+
+  LPresent :=
+    procedure(AWho: Integer; AOnDecided: TProc<Boolean>)
     begin
-      HumanRespondShodang(AAccept);
+      if AWho = FHumanIndex then
+      begin
+        // 사람: 고민 아바타 + [받기]/[거절] 버튼으로 실제 응답
+        FShodangDlg.Present(LCallerName, FShodang.Cards, LCW, LCH, FImages,
+          FRoster.DilemmaBitmap(FSeatAvatar[PhysicalPos(LCaller)]),
+          procedure(AAccept: Boolean)
+          begin
+            AOnDecided(AAccept);
+          end);
+      end
+      else
+      begin
+        // AI 상대: 잠깐 고민 후 자동(결정은 그 자리에서 계산·숨김)
+        var LOther := LR2;
+        if AWho = LR2 then
+        begin
+          LOther := LR1;
+        end;
+
+        var LDecision := AiShodangAccept(AWho, LCaller, LOther);
+        FShodangDlg.PresentAuto(Format('%s 쇼당! — %s 응답', [LCallerName, FGame.Player(AWho).Name]),
+          FShodang.Cards, LCW, LCH, FImages,
+          FRoster.DilemmaBitmap(FSeatAvatar[PhysicalPos(AWho)]), 1400,
+          procedure
+          begin
+            AOnDecided(LDecision);
+          end);
+      end;
+    end;
+
+  // 거는 자 흔들기 + 대사 → 선언(잠깐) → 응답자 순차 → 종합
+  BeginShakeEffect(1.8);
+  ForceSpeech(PhysicalPos(LCaller), '쇼당!');
+  FShodangDlg.PresentAuto(Format('%s 쇼당!', [LCallerName]),
+    FShodang.Cards, LCW, LCH, FImages,
+    FRoster.DilemmaBitmap(FSeatAvatar[PhysicalPos(LCaller)]), 1400,
+    procedure
+    begin
+      LPresent(LR1,
+        procedure(A1: Boolean)
+        begin
+          LAcc1 := A1;
+          LPresent(LR2,
+            procedure(A2: Boolean)
+            begin
+              LAcc2 := A2;
+              FShodangDlg.Visible := False;
+              FShodang.Pending := False;
+              ResolveShodang(LCaller, LR1, LR2, LAcc1, LAcc2);
+            end);
+        end);
     end);
 end;
 
@@ -4710,6 +5179,13 @@ begin
   if ShowControlBar then
   begin
     DrawControlBar;
+  end;
+
+  // 공동 영역(판 중앙) 플레이트 — 게임 중이면 단계(선뽑기·기리·딜·플레이 등)와 무관하게 항상 그린다.
+  // 바닥/뒷패·다이얼로그는 이 위에 얹힌다.
+  if ShowControlBar then
+  begin
+    DrawCommonArea;
   end;
 
   // 기리(딜 전 말번 커팅) 단계
@@ -4990,15 +5466,27 @@ procedure TGostopBoard.CollectTurnEffects;
 begin
   // 한 턴에 이벤트가 여럿이면(예: 따닥+뻑) 한 줄로 합쳐 동시에 보여주지 않고, QueueEffect로 하나씩
   // 순서대로 넣어 각 이벤트가 사이 공백을 두고 구분되어 보이게 한다
+  // 첫(대표) 특수 배너는 큐를 우회해 '즉시' 표시한다 — 이 순간 나는 특수 소리·판 흔들림과 같은
+  // 프레임에 뜨게 해 싱크를 맞춘다(예: 폭탄 소리 나는데 '폭탄!' 배너만 큐 지연으로 늦게 뜨던 문제).
+  // 한 턴에 특수가 여럿(따닥+뻑 등)이면 나머지는 기존대로 큐에 이어 붙인다.
   var LSeen := TDictionary<string, Boolean>.Create;
   try
+    var LShownNow := False;
     for var LEvt in FTurnEvents do
     begin
       var LLabel := EventEffectLabel(LEvt.Kind);
       if (LLabel <> '') and (not LSeen.ContainsKey(LLabel)) then
       begin
         LSeen.Add(LLabel, True);
-        QueueEffect(LLabel);
+        if not LShownNow then
+        begin
+          FEffect.ShowNow(LLabel);
+          LShownNow := True;
+        end
+        else
+        begin
+          QueueEffect(LLabel);
+        end;
       end;
     end;
   finally
@@ -5071,7 +5559,8 @@ begin
     Exit;
   end;
 
-  TOverlayRender.EffectBanner(Canvas, FEffect.Text, CenterRegion, ShakeOffsetX);
+  // 뻑·폭탄 등 배너는 공동영역(판 중앙)의 정중앙에서 발생 — ShakeOffsetX 로 흔들림은 상쇄돼 제자리 유지
+  TOverlayRender.EffectBanner(Canvas, FEffect.Text, CommonAreaRect, ShakeOffsetX);
 end;
 
 // 나가리(무승부) 연출을 시작한다. 모든 좌석의 먹은 패를 스냅샷으로 떠, 각 좌석 아바타에서
@@ -5408,6 +5897,15 @@ begin
     begin
       TGostopAudio.Instance.Play('ui_click');
       ShellExecute(0, 'open', 'https://github.com/civilian7/gostop', nil, nil, SW_SHOWNORMAL);
+      Exit;
+    end;
+
+    // 타이틀로 복귀 — 현재 게임을 중지하고 타이틀로. 저장 파일은 보존해 '이어하기'로 재개 가능
+    if FHomeRect.Contains(LPoint) then
+    begin
+      TGostopAudio.Instance.Play('ui_click');
+      ClearGame(False);
+      Repaint;
       Exit;
     end;
 

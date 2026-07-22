@@ -50,6 +50,15 @@ type
     // 완성시켜 주는 수를 피한다(후보 선별 자체는 건드리지 않는다)
     FDenyTieBreak: Boolean;   // 동점 갈림수 사용 여부(A/B 측정용)
     FDenyTieCount: Integer;   // 동점 갈림으로 선택이 바뀐 횟수(검증용)
+
+    // 쇼당 밀어주기: 이 값(수락자 게임 인덱스)이 ≥0이면 평소 자기 득점 대신 수락자의 승리를 돕는 플레이를 한다.
+    FFeedTarget: Integer;
+    FGobakFeedEnabled: Boolean; // 고박 유도 피드 사용 여부(기본 켬 — A/B 검증용 토글).
+    FGobakFeedCount: Integer;   // 고박 유도 피드가 발동한 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.
+    // 롤아웃(수읽기) 스코프: 시뮬 중 이 캐일러(≥0)의 차례엔 시뮬 수락자를 피드한다(accept/거절 MC 하위 롤아웃).
+    FRollFeedCaller: Integer;
+    FRollFeedTarget: Integer;
+    FRollSuppress: Integer;   // 고박 유도: 피드 시 이 플레이어(고건 자, ≥0)의 득점은 깎아 견제한다.
     function NextRandom(const ABound: Integer): Integer;
     function NextFloat: Double;
     function SkillFactor: Double;
@@ -74,6 +83,20 @@ type
     procedure RunToTerminal(const AEngine: TTurnEngine);
     function OutcomeFromEngine(const AEngine: TTurnEngine; const ASelfIndex: Integer): Double;
     function GreedyBest(const AMoves: TArray<TAiMove>): TAiMove;
+    // 쇼당(수읽기): 밀어주기 결과의 독박 반영 순손익 / 피드 1-플라이 / 결과분기 시뮬
+    function ShodangOutcome(const AEngine: TTurnEngine; const ASelf, ACaller, AAccepter, ADecliner: Integer): Double;
+    function FeedGreedyBest(const AEngine: TTurnEngine; const AMoves: TArray<TAiMove>; const AFeedTarget: Integer): TAiMove;
+    function CandidateExpectedNet(const AEngine: TTurnEngine; const AMove: TAiMove; const AOutcomeIndex, ASims: Integer): Double;
+    function CandidateExpectedDiff(const AEngine: TTurnEngine; const AMove: TAiMove; const APlus, AMinus, ASims: Integer): Double;
+    function BestPlayExpectedNet(const AEngine: TTurnEngine; const ASims: Integer): Double;
+    function FeedWinRate(const AEngine: TTurnEngine; const ATarget, ASuppress, ASims: Integer): Double;
+    function GobakFeed(const AEngine: TTurnEngine; out ATarget, ASuppress: Integer): Boolean;
+    function BestMoveByOutcome(const AEngine: TTurnEngine; const ATopK: TArray<TAiMove>;
+      const AOutcomeIndex, ASims: Integer; const AUseGiftBreak: Boolean): TAiMove;
+    function BestMoveByDiff(const AEngine: TTurnEngine; const ATopK: TArray<TAiMove>;
+      const APlus, AMinus, ASims: Integer): TAiMove;
+    function SimShodangBranch(const AEngine: TTurnEngine; const ASelf, ACaller, AAccepter, ADecliner: Integer): Double;
+    function SimContinueBranch(const AEngine: TTurnEngine; const ASelf: Integer): Double;
     procedure DoPlay(const AEngine: TTurnEngine);
     procedure DoGoStop(const AEngine: TTurnEngine);
   public
@@ -85,6 +108,33 @@ type
     /// <summary>현재 게임 단계에 맞는 행동을 1회 수행합니다.</summary>
     /// <param name="AEngine">이 AI가 현재 차례인 턴 엔진.</param>
     procedure Act(const AEngine: TTurnEngine);
+
+    /// <summary>
+    ///   쇼당(3인) 수락/거절을 몬테카를로로 결정합니다. 상대 응답을 못 보므로 p=0.5로 두고,
+    ///   수락(나가리 또는 내가 밀어줌 받음)과 거절(내가 독박 위험 또는 계속 진행)의 기대 순손익을
+    ///   비교해 높은 쪽을 고릅니다. 능력이 낮으면 그만큼 무작위로 흔들립니다.
+    /// </summary>
+    /// <param name="AEngine">현재 턴 엔진(쇼당을 건 사람이 낼 차례).</param>
+    /// <param name="ASelf">결정하는 나의 게임 인덱스.</param>
+    /// <param name="ACaller">쇼당을 건 사람.</param>
+    /// <param name="AOther">다른 상대(나머지 한 명).</param>
+    /// <returns>수락하면 True.</returns>
+    function DecideShodangAccept(const AEngine: TTurnEngine; const ASelf, ACaller, AOther: Integer): Boolean;
+
+    /// <summary>
+    ///   쇼당을 걸 수 있는 상황에서 실제로 걸지 판단합니다. 그냥 손패를 쳐서 이길 것 같으면
+    ///   (최선 플레이의 기대 순손익이 양수면) 쇼당으로 나가리 위험을 지지 않고 걸지 않습니다.
+    ///   저능력·판단 불가 시에는 걸도록(True) 둡니다.
+    /// </summary>
+    /// <param name="AEngine">현재 턴 엔진(내가 낼 차례).</param>
+    /// <returns>쇼당을 걸어야 하면 True.</returns>
+    function ShouldCallShodang(const AEngine: TTurnEngine): Boolean;
+
+    /// <summary>
+    ///   쇼당 밀어주기 대상(수락자) 게임 인덱스. ≥0이면 이 AI는 자기 득점 대신 수락자의 승리를
+    ///   돕는 플레이를 합니다(호출자 전용). -1이면 평범 플레이.
+    /// </summary>
+    property FeedTarget: Integer read FFeedTarget write FFeedTarget;
 
     /// <summary>능력치(0~100).</summary>
     property Skill: Integer read FSkill write FSkill;
@@ -100,13 +150,18 @@ type
     property DenyTieBreak: Boolean read FDenyTieBreak write FDenyTieBreak;
     /// <summary>동점 갈림으로 선택이 바뀐 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.</summary>
     property DenyTieCount: Integer read FDenyTieCount;
+    /// <summary>고박 유도 피드 사용 여부(기본 켬). A/B 효과 검증 시 꺼서 baseline과 비교한다.</summary>
+    property GobakFeedEnabled: Boolean read FGobakFeedEnabled write FGobakFeedEnabled;
+    /// <summary>고박 유도 피드가 발동한 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.</summary>
+    property GobakFeedCount: Integer read FGobakFeedCount;
   end;
 
 implementation
 
 {$REGION 'uses'}
 uses
-  System.Math;
+  System.Math,
+  Gostop.Engine.Shodang;   // 밀어주기 독박 재분배(ApplyDokbak) 재사용
 {$ENDREGION}
 
 const
@@ -119,6 +174,9 @@ const
   // 후보 선별에 봉쇄를 섞으면 좋은 수가 밀려나 손해였으므로(6,000판 실측 판당 -0.217,
   // docs/balance.md 9절) 봉쇄는 여기서만 쓴다.
   DENY_TIE_EPS = 0.3;
+  // 고박 유도 선별: 밀어줄 상대의 추정 승률이 이 값 이상일 때만 발동(가망 없으면 경쟁 플레이 유지).
+  GOBAK_MIN_WINRATE = 0.5;
+  GOBAK_PROBE_SIMS = 8;   // 선별용 승률 추정 롤아웃 수(하한)
 
 {$REGION 'TAiPlayer'}
 constructor TAiPlayer.Create(const ASkill: Integer; const ASeed: UInt64);
@@ -129,6 +187,12 @@ begin
   FGreed := 50;
   FDenyTieBreak := True;
   FDenyTieCount := 0;
+  FFeedTarget := -1;
+  FGobakFeedEnabled := True;
+  FGobakFeedCount := 0;
+  FRollFeedCaller := -1;
+  FRollFeedTarget := -1;
+  FRollSuppress := -1;
   FSeed := ASeed;
   if FSeed = 0 then
   begin
@@ -642,7 +706,15 @@ begin
     Exit;
   end;
 
-  ExecuteMove(AEngine, GreedyBest(LMoves));
+  // 밀어주기 시뮬: 이 캐일러의 차례엔 수락자를 돕는 수를(1-플라이), 그 외엔 평범 그리디.
+  if (FRollFeedCaller >= 0) and (LState.Current = FRollFeedCaller) then
+  begin
+    ExecuteMove(AEngine, FeedGreedyBest(AEngine, LMoves, FRollFeedTarget));
+  end
+  else
+  begin
+    ExecuteMove(AEngine, GreedyBest(LMoves));
+  end;
 end;
 
 procedure TAiPlayer.RunToTerminal(const AEngine: TTurnEngine);
@@ -674,10 +746,415 @@ begin
   end;
 end;
 
-procedure TAiPlayer.DoPlay(const AEngine: TTurnEngine);
+// 밀어주기 결과의 순손익 — 정산에 독박(수락자 승리 시 거절자가 캐일러 몫까지 부담)을 국소 적용한 뒤
+// ASelf의 Net을 돌려준다. 엔진 FinalSettlement는 독박을 반영하지 않으므로(보드 정산에서 별도 적용) 여기서 적용.
+function TAiPlayer.ShodangOutcome(const AEngine: TTurnEngine; const ASelf, ACaller, AAccepter, ADecliner: Integer): Double;
+begin
+  if AEngine.State.Winner < 0 then
+  begin
+    Exit(0);   // 나가리(무승부)로 끝나면 아무도 주고받지 않음
+  end;
+
+  var LSettle := AEngine.FinalSettlement;
+  TShodang.ApplyDokbak(LSettle, AEngine.State.PlayerCount, AEngine.State.Winner, ACaller, AAccepter, ADecliner);
+  if (ASelf >= 0) and (ASelf <= High(LSettle)) then
+  begin
+    Result := LSettle[ASelf].Net;
+  end
+  else
+  begin
+    Result := 0;
+  end;
+end;
+
+// 밀어주기 피드(1-플라이): 캐일러가 낼 수 있는 후보 중 수락자의 획득가치를 최대화하는 수를 고른다.
+// 자기(캐일러) 획득은 절반 감점해, 수락자를 돕되 스스로 크게 먹지는 않도록 한다.
+function TAiPlayer.FeedGreedyBest(const AEngine: TTurnEngine; const AMoves: TArray<TAiMove>; const AFeedTarget: Integer): TAiMove;
+begin
+  var LCaller := AEngine.State.Current;
+  var LBest := AMoves[0];
+  var LBestScore := -1.0e18;
+  for var I := 0 to High(AMoves) do
+  begin
+    var LWorld := AEngine.State.Clone;
+    try
+      var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+      try
+        LWEngine.CollectEvents := False;
+        ExecuteMove(LWEngine, AMoves[I]);
+        var LAccVal := TScorer.Evaluate(LWEngine.State.Player(AFeedTarget).Captured, TScoreOptions.Default).Total;
+        var LCallVal := TScorer.Evaluate(LWEngine.State.Player(LCaller).Captured, TScoreOptions.Default).Total;
+        var LScore := LAccVal - 0.5 * LCallVal;
+        // 고박 유도: 견제 대상(고건 자)이 있으면 그의 득점만큼 깎아, 그를 돕는 수를 피한다.
+        if FRollSuppress >= 0 then
+        begin
+          LScore := LScore - TScorer.Evaluate(LWEngine.State.Player(FRollSuppress).Captured, TScoreOptions.Default).Total;
+        end;
+
+        if LScore > LBestScore then
+        begin
+          LBestScore := LScore;
+          LBest := AMoves[I];
+        end;
+      finally
+        LWEngine.Free;
+      end;
+    finally
+      LWorld.Free;
+    end;
+  end;
+
+  Result := LBest;
+end;
+
+// 밀어주기 분기 시뮬: 결정화 세계에서 캐일러가 수락자를 피드하며 끝까지 진행 → 독박 반영 ASelf 순손익.
+function TAiPlayer.SimShodangBranch(const AEngine: TTurnEngine; const ASelf, ACaller, AAccepter, ADecliner: Integer): Double;
+begin
+  var LWorld := Determinize(AEngine.State, ASelf);
+  try
+    var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+    try
+      LWEngine.CollectEvents := False;
+      FRollFeedCaller := ACaller;
+      FRollFeedTarget := AAccepter;
+      try
+        RunToTerminal(LWEngine);
+      finally
+        FRollFeedCaller := -1;
+        FRollFeedTarget := -1;
+      end;
+
+      Result := ShodangOutcome(LWEngine, ASelf, ACaller, AAccepter, ADecliner);
+    finally
+      LWEngine.Free;
+    end;
+  finally
+    LWorld.Free;
+  end;
+end;
+
+// 계속 진행 분기(둘 다 거절): 결정화 세계에서 전원 평범하게 끝까지 진행 → ASelf 순손익(독박 없음).
+function TAiPlayer.SimContinueBranch(const AEngine: TTurnEngine; const ASelf: Integer): Double;
+begin
+  var LWorld := Determinize(AEngine.State, ASelf);
+  try
+    var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+    try
+      LWEngine.CollectEvents := False;
+      RunToTerminal(LWEngine);
+      Result := OutcomeFromEngine(LWEngine, ASelf);
+    finally
+      LWEngine.Free;
+    end;
+  finally
+    LWorld.Free;
+  end;
+end;
+
+function TAiPlayer.DecideShodangAccept(const AEngine: TTurnEngine; const ASelf, ACaller, AOther: Integer): Boolean;
+begin
+  // 쇼당은 드물고 판을 좌우하는 국면이라 저능력이라도 최소 세계수를 확보한다.
+  var LSims := Max(SimCount, 4);
+  var LAcceptSum: Double := 0;
+  var LDeclineSum: Double := 0;
+
+  for var D := 1 to LSims do
+  begin
+    // 수락: 상대 Y도 수락(→나가리, 순손익 0) 또는 상대 거절(→내가 밀어줌 받고 Y가 독박). p=0.5.
+    LAcceptSum := LAcceptSum
+      + 0.5 * 0.0
+      + 0.5 * SimShodangBranch(AEngine, ASelf, ACaller, ASelf, AOther);
+
+    // 거절: 상대 Y가 수락(→Y가 밀어줌 받고 내가 독박) 또는 Y도 거절(→둘 다 거절, 계속 진행). p=0.5.
+    LDeclineSum := LDeclineSum
+      + 0.5 * SimShodangBranch(AEngine, ASelf, ACaller, AOther, ASelf)
+      + 0.5 * SimContinueBranch(AEngine, ASelf);
+  end;
+
+  var LWantAccept := (LAcceptSum / LSims) > (LDeclineSum / LSims);
+
+  // 능력 비례 실수: 고능력일수록 기대값 그대로, 저능력일수록 무작위로 흔들린다(고/스톱 저능력 로직과 동일 결.)
+  var LQuality := 0.4 + 0.6 * SkillFactor;
+  if NextFloat <= LQuality then
+  begin
+    Result := LWantAccept;
+  end
+  else
+  begin
+    Result := NextRandom(2) = 0;
+  end;
+end;
+
+// 그냥 손패를 쳤을 때(내 관점) 최선 후보의 기대 순손익. 손패·후보 없으면 0.
+function TAiPlayer.BestPlayExpectedNet(const AEngine: TTurnEngine; const ASims: Integer): Double;
+begin
+  var LState := AEngine.State;
+  if LState.CurrentPlayer.Hand.Count = 0 then
+  begin
+    Exit(0);
+  end;
+
+  var LMoves := GenerateMoves(AEngine);
+  if Length(LMoves) = 0 then
+  begin
+    Exit(0);
+  end;
+
+  var LTopK := TopKMoves(LMoves, TOP_K);
+  Result := -1.0e18;
+  for var C := 0 to High(LTopK) do
+  begin
+    Result := Max(Result, CandidateExpectedNet(AEngine, LTopK[C], LState.Current, ASims));
+  end;
+end;
+
+function TAiPlayer.ShouldCallShodang(const AEngine: TTurnEngine): Boolean;
+begin
+  var LSims := SimCount;
+  if LSims = 0 then
+  begin
+    Exit(True);   // 저능력: 판단 없이 건다
+  end;
+
+  // 그냥 쳐서 이길 손이면(기대 순손익 양수) 쇼당으로 나가리 위험을 지지 않고 그냥 친다.
+  Result := BestPlayExpectedNet(AEngine, LSims) <= 0;
+end;
+
+// 밀어줄 대상(ATarget)을 계속 밀고 고건 자(ASuppress)를 견제하며 끝까지 갔을 때, 대상이 이길 확률을
+// 결정화 롤아웃으로 추정한다(선별 트리거용 — 가망 없는 케이스는 밀지 않기 위함).
+function TAiPlayer.FeedWinRate(const AEngine: TTurnEngine; const ATarget, ASuppress, ASims: Integer): Double;
 begin
   var LState := AEngine.State;
   var LSelf := LState.Current;
+  var LWins := 0;
+  FRollFeedCaller := LSelf;
+  FRollFeedTarget := ATarget;
+  FRollSuppress := ASuppress;
+  try
+    for var D := 1 to ASims do
+    begin
+      var LWorld := Determinize(LState, LSelf);
+      try
+        var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+        try
+          LWEngine.CollectEvents := False;
+          RunToTerminal(LWEngine);
+          if LWEngine.State.Winner = ATarget then
+          begin
+            Inc(LWins);
+          end;
+        finally
+          LWEngine.Free;
+        end;
+      finally
+        LWorld.Free;
+      end;
+    end;
+  finally
+    FRollFeedCaller := -1;
+    FRollFeedTarget := -1;
+    FRollSuppress := -1;
+  end;
+
+  Result := LWins / ASims;
+end;
+
+// 고박 유도 성립 판정: 상대가 이미 고를 선언했고 내 승산이 낮으며, 밀어줄 상대가 실제로 이길 가망이 있으면 True.
+// ATarget=고 안 한 상대(밀어줄 대상), ASuppress=고를 부른 자(견제 대상). 그 대상이 이기면 고건 자가 고박을 문다.
+function TAiPlayer.GobakFeed(const AEngine: TTurnEngine; out ATarget, ASuppress: Integer): Boolean;
+begin
+  Result := False;
+  ATarget := -1;
+  ASuppress := -1;
+  if not FGobakFeedEnabled then
+  begin
+    Exit;
+  end;
+
+  var LSims := SimCount;
+  if LSims = 0 then
+  begin
+    Exit;   // 저능력은 하지 않음
+  end;
+
+  var LState := AEngine.State;
+  if LState.PlayerCount <> 3 then
+  begin
+    Exit;   // 킹메이커(밀어주기) 상황은 3인 기준
+  end;
+
+  var LSelf := LState.Current;
+
+  // 고를 선언한 상대 + 고를 안 한 상대를 찾는다(둘 다 있어야 밀어줄 대상이 성립).
+  var LGoOpp := -1;
+  var LNonGoOpp := -1;
+  for var P := 0 to LState.PlayerCount - 1 do
+  begin
+    if P = LSelf then
+    begin
+      Continue;
+    end;
+
+    if LState.Player(P).GoCount > 0 then
+    begin
+      LGoOpp := P;
+    end
+    else
+    begin
+      LNonGoOpp := P;
+    end;
+  end;
+
+  if (LGoOpp < 0) or (LNonGoOpp < 0) then
+  begin
+    Exit;
+  end;
+
+  // 내 승산이 낮은가? 그냥 쳐서 이길 손이면(기대 순손익 양수) 스스로 친다.
+  if BestPlayExpectedNet(AEngine, LSims) > 0 then
+  begin
+    Exit;
+  end;
+
+  // 선별: 비고 상대를 밀었을 때 그가 실제로 고건 자를 이길 가망이 있어야 발동한다. 가망이 없으면
+  // 밀어봐야 헛일이고, 오히려 내 경쟁 플레이(자연 견제)를 버려 손해 → 이 경우 밀지 않는다.
+  if FeedWinRate(AEngine, LNonGoOpp, LGoOpp, Max(LSims, GOBAK_PROBE_SIMS)) < GOBAK_MIN_WINRATE then
+  begin
+    Exit;
+  end;
+
+  ATarget := LNonGoOpp;   // 고 안 한 상대를 밀어주고
+  ASuppress := LGoOpp;    // 고건 자를 견제해 고박을 씌운다
+  Result := True;
+end;
+
+// 한 후보 수의 차등 기대값 — 결정화 세계에서 끝까지 진행한 (APlus의 Net − AMinus의 Net) 평균.
+// 고박 유도에 쓴다: 밀어줄 상대(APlus)는 잘되고 고건 자(AMinus)는 못 되게 하는 수를 고르기 위함.
+function TAiPlayer.CandidateExpectedDiff(const AEngine: TTurnEngine; const AMove: TAiMove; const APlus, AMinus, ASims: Integer): Double;
+begin
+  var LState := AEngine.State;
+  var LSelf := LState.Current;
+  var LSum: Double := 0;
+  for var D := 1 to ASims do
+  begin
+    var LWorld := Determinize(LState, LSelf);
+    try
+      var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+      try
+        LWEngine.CollectEvents := False;
+        ExecuteMove(LWEngine, AMove);
+        RunToTerminal(LWEngine);
+        LSum := LSum + OutcomeFromEngine(LWEngine, APlus) - OutcomeFromEngine(LWEngine, AMinus);
+      finally
+        LWEngine.Free;
+      end;
+    finally
+      LWorld.Free;
+    end;
+  end;
+
+  Result := LSum / ASims;
+end;
+
+// 상위 후보를 차등 기대값(APlus − AMinus)으로 평가해 최선수를 고른다(고박 유도 전용).
+function TAiPlayer.BestMoveByDiff(const AEngine: TTurnEngine; const ATopK: TArray<TAiMove>;
+  const APlus, AMinus, ASims: Integer): TAiMove;
+begin
+  var LBestValue := -1.0e18;
+  var LBestMove := ATopK[0];
+  for var C := 0 to High(ATopK) do
+  begin
+    var LAvg := CandidateExpectedDiff(AEngine, ATopK[C], APlus, AMinus, ASims);
+    if LAvg > LBestValue then
+    begin
+      LBestValue := LAvg;
+      LBestMove := ATopK[C];
+    end;
+  end;
+
+  Result := LBestMove;
+end;
+
+// 한 후보 수의 기대 순손익(AOutcomeIndex 관점) — 결정화 세계에서 그 수를 두고 끝까지 진행한 평균 Net.
+function TAiPlayer.CandidateExpectedNet(const AEngine: TTurnEngine; const AMove: TAiMove; const AOutcomeIndex, ASims: Integer): Double;
+begin
+  var LState := AEngine.State;
+  var LSelf := LState.Current;
+  var LSum: Double := 0;
+  for var D := 1 to ASims do
+  begin
+    var LWorld := Determinize(LState, LSelf);
+    try
+      var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
+      try
+        LWEngine.CollectEvents := False;
+        ExecuteMove(LWEngine, AMove);
+        RunToTerminal(LWEngine);
+        LSum := LSum + OutcomeFromEngine(LWEngine, AOutcomeIndex);
+      finally
+        LWEngine.Free;
+      end;
+    finally
+      LWorld.Free;
+    end;
+  end;
+
+  Result := LSum / ASims;
+end;
+
+// 상위 후보를 결정화 몬테카를로로 정밀 평가해 최선수를 고른다. AOutcomeIndex의 순손익을 목적함수로
+// 쓰므로, 평소엔 자기(=현재 플레이어) 인덱스를, 밀어주기 피드모드에선 수락자 인덱스를 넘긴다.
+// AUseGiftBreak가 True면 사실상 동점인 후보들 사이에서 상대 족보를 덜 완성시켜 주는 쪽을 고른다(피드모드에선 끔).
+function TAiPlayer.BestMoveByOutcome(const AEngine: TTurnEngine; const ATopK: TArray<TAiMove>;
+  const AOutcomeIndex, ASims: Integer; const AUseGiftBreak: Boolean): TAiMove;
+begin
+  var LState := AEngine.State;
+  var LSelf := LState.Current;
+  var LBestValue := -1.0e18;
+  var LBestMove := ATopK[0];
+  var LBestGift := 1.0e18;   // 첫 후보가 항상 기준이 되도록 크게 시작
+  for var C := 0 to High(ATopK) do
+  begin
+    var LAvg := CandidateExpectedNet(AEngine, ATopK[C], AOutcomeIndex, ASims);
+
+    // 수읽기 값이 확실히 더 좋으면 그대로 채택하고, 사실상 동점이면 상대 족보를 덜
+    // 완성시켜 주는 쪽을 고른다(상대가 청단 2장인데 3번째 청띠를 깔아주는 악수 회피).
+    var LGift: Double := 0;
+    if AUseGiftBreak then
+    begin
+      LGift := MoveGiftRisk(LState, LSelf, ATopK[C]);
+    end;
+
+    if LAvg > LBestValue + DENY_TIE_EPS then
+    begin
+      LBestValue := LAvg;
+      LBestMove := ATopK[C];
+      LBestGift := LGift;
+    end
+    else
+    if AUseGiftBreak and (LAvg >= LBestValue - DENY_TIE_EPS) and (LGift < LBestGift) then
+    begin
+      // 동점 갈림 — 값은 그대로 두고(더 낮을 수 있으므로) 수만 바꾼다
+      LBestValue := Max(LBestValue, LAvg);
+      LBestMove := ATopK[C];
+      LBestGift := LGift;
+      Inc(FDenyTieCount);
+    end
+    else
+    if LAvg > LBestValue then
+    begin
+      LBestValue := LAvg;
+      LBestMove := ATopK[C];
+      LBestGift := LGift;
+    end;
+  end;
+
+  Result := LBestMove;
+end;
+
+procedure TAiPlayer.DoPlay(const AEngine: TTurnEngine);
+begin
+  var LState := AEngine.State;
 
   // 낼 손패가 없으면 카드빚을 뒤집기로 갚는다(강제)
   if LState.CurrentPlayer.Hand.Count = 0 then
@@ -696,6 +1173,50 @@ begin
     Exit;
   end;
 
+  // 쇼당 밀어주기: 자기 득점 대신 수락자(FFeedTarget)의 순손익을 최대화하는 수를 고른다.
+  // 드물고 중요한 국면이라 저능력이라도 최소 세계수를 확보한다(gift-avoidance 오버레이는 끔).
+  // MC 롤아웃의 이후 진행에서도 내가 계속 피드하도록 롤아웃 스코프 피드를 켠다 — 이래야
+  // "지금 이 수 + 앞으로도 계속 밀어줌"의 실제 가치를 평가한다(안 켜면 이후를 자기 그리디로 봐 과소평가).
+  if FFeedTarget >= 0 then
+  begin
+    var LTopK := TopKMoves(LMoves, TOP_K);
+    FRollFeedCaller := LState.Current;
+    FRollFeedTarget := FFeedTarget;
+    try
+      var LBest := BestMoveByOutcome(AEngine, LTopK, FFeedTarget, Max(SimCount, 4), False);
+      ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
+    finally
+      FRollFeedCaller := -1;
+      FRollFeedTarget := -1;
+    end;
+
+    Exit;
+  end;
+
+  // 고박 유도: 상대가 고를 했고 내 승산이 낮으면, 고 안 한 상대(밀어줄 대상)는 잘되고 고건 자는 못 되게
+  // 하는 수를 고른다(차등 목적함수). 롤아웃 피드도 고건 자를 견제(FRollSuppress)해 미래에도 눌러둔다.
+  var LGobTarget: Integer;
+  var LGobSuppress: Integer;
+  if GobakFeed(AEngine, LGobTarget, LGobSuppress) then
+  begin
+    Inc(FGobakFeedCount);
+    var LTopK := TopKMoves(LMoves, TOP_K);
+    // 차등 목적함수: 밀어줄 상대(LGobTarget)는 잘되고 고건 자(LGobSuppress)는 못 되게 하는 수. 롤아웃도 견제.
+    FRollFeedCaller := LState.Current;
+    FRollFeedTarget := LGobTarget;
+    FRollSuppress := LGobSuppress;
+    try
+      var LBest := BestMoveByDiff(AEngine, LTopK, LGobTarget, LGobSuppress, Max(SimCount, 4));
+      ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
+    finally
+      FRollFeedCaller := -1;
+      FRollFeedTarget := -1;
+      FRollSuppress := -1;
+    end;
+
+    Exit;
+  end;
+
   var LSims := SimCount;
   if LSims = 0 then
   begin
@@ -704,72 +1225,24 @@ begin
     Exit;
   end;
 
-  // 고능력: 상위 후보를 결정화 몬테카를로로 정밀 평가
+  // 고능력: 상위 후보를 결정화 몬테카를로로 정밀 평가(목적함수=자기 순손익)
   var LTopK := TopKMoves(LMoves, TOP_K);
-  var LBestValue := -1.0e18;
-  var LBestMove := LTopK[0];
-  var LBestGift := 1.0e18;   // 첫 후보가 항상 기준이 되도록 크게 시작
-  for var C := 0 to High(LTopK) do
-  begin
-    var LSum: Double := 0;
-    for var D := 1 to LSims do
-    begin
-      var LWorld := Determinize(LState, LSelf);
-      try
-        var LWEngine := TTurnEngine.Create(LWorld, AEngine.Rules);
-        try
-          LWEngine.CollectEvents := False;
-          ExecuteMove(LWEngine, LTopK[C]);
-          RunToTerminal(LWEngine);
-          LSum := LSum + OutcomeFromEngine(LWEngine, LSelf);
-        finally
-          LWEngine.Free;
-        end;
-      finally
-        LWorld.Free;
-      end;
-    end;
-
-    var LAvg := LSum / LSims;
-
-    // 수읽기 값이 확실히 더 좋으면 그대로 채택하고, 사실상 동점이면 상대 족보를 덜
-    // 완성시켜 주는 쪽을 고른다(상대가 청단 2장인데 3번째 청띠를 깔아주는 악수 회피).
-    var LGift: Double := 0;
-    if FDenyTieBreak then
-    begin
-      LGift := MoveGiftRisk(LState, LSelf, LTopK[C]);
-    end;
-
-    if LAvg > LBestValue + DENY_TIE_EPS then
-    begin
-      LBestValue := LAvg;
-      LBestMove := LTopK[C];
-      LBestGift := LGift;
-    end
-    else
-    if FDenyTieBreak and (LAvg >= LBestValue - DENY_TIE_EPS) and (LGift < LBestGift) then
-    begin
-      // 동점 갈림 — 값은 그대로 두고(더 낮을 수 있으므로) 수만 바꾼다
-      LBestValue := Max(LBestValue, LAvg);
-      LBestMove := LTopK[C];
-      LBestGift := LGift;
-      Inc(FDenyTieCount);
-    end
-    else
-    if LAvg > LBestValue then
-    begin
-      LBestValue := LAvg;
-      LBestMove := LTopK[C];
-      LBestGift := LGift;
-    end;
-  end;
+  var LBest := BestMoveByOutcome(AEngine, LTopK, LState.Current, LSims, FDenyTieBreak);
 
   // MC 최선수에도 능력치 비례 실수를 적용(고수↔하수 격차 확대)
-  ExecuteMove(AEngine, PickWithMistakes(LMoves, LBestMove));
+  ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
 end;
 
 procedure TAiPlayer.DoGoStop(const AEngine: TTurnEngine);
 begin
+  // 밀어주기 중: 여기서 스톱하면 호출자(나)가 이겨 밀어주기가 무산된다. 고를 외쳐 판을 이어
+  // 수락자가 이길 기회를 계속 준다(호출자는 피드 특성상 3점에 잘 닿지 않지만 방어적으로 처리).
+  if FFeedTarget >= 0 then
+  begin
+    AEngine.DeclareGo;
+    Exit;
+  end;
+
   var LState := AEngine.State;
   var LSelf := LState.Current;
   var LScore := AEngine.ScoreOf(LSelf).Total;

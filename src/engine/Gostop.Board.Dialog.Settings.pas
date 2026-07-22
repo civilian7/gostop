@@ -62,6 +62,7 @@ implementation
 uses
   System.Math,
   Gostop.Draw.Canvas,
+  Gostop.Board.Dialog.Frame,
   Gostop.Board.Render.Card,
   Gostop.Board.Render.Widgets;
 {$ENDREGION}
@@ -76,7 +77,7 @@ const
 function TSettingsDialog.PanelHeight: Single;
 begin
   // 인원수·난이도 카드 2행 + 정사각형 아바타 카드 1행 + 제목·버튼
-  Result := 56 + 2 * CARD_ROW_H + AV_CARD_SZ + CARD_GAP * 2 + 72;
+  Result := DIALOG_TITLE_H + 2 * CARD_ROW_H + AV_CARD_SZ + CARD_GAP * 2 + 88;
 end;
 
 procedure TSettingsDialog.Present(const AModel: TSettingsModel);
@@ -111,7 +112,7 @@ procedure TSettingsDialog.DrawContent(const ACanvas: TCanvas; const APanel: TRec
 begin
   var LCardAreaW := Min(APanel.Width - 40, CARD_AREA_MAX_W);
   var LCardAreaL := (APanel.Left + APanel.Right) / 2 - LCardAreaW / 2;
-  var LCardY := APanel.Top + 56;
+  var LCardY := APanel.Top + DIALOG_TITLE_H;
 
   // 인원수 카드(3) — 인원수만큼 아바타를 겹쳐 표시
   var LSeg3Gap := CARD_GAP;

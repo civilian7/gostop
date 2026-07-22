@@ -188,7 +188,7 @@ begin
     Result.A := LPanel.Right + 14;
     Result.B := LRegion.Right - 6;
 
-    var LHandTop := LRegion.Bottom - CS.Height - 8;
+    var LHandTop := LRegion.Bottom - CS.Height * HUMAN_HAND_SCALE - 8;
     Result.C := LHandTop - 12 - CS.Height * Result.Scale;
     if Result.C < LRegion.Top + 6 then
     begin

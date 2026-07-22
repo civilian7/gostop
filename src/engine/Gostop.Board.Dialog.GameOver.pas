@@ -24,7 +24,8 @@ type
     Avatar: TBitmap;             // 미리 계산된 아바타(보드 소유 — 참조만). nil이면 안내문 줄
     IsWinner: Boolean;
     HasAmount: Boolean;
-    Amount: Integer;             // 이번 판 손익(부호 포함)
+    Amount: Integer;             // 이번 판 손익(부호 포함, 금액)
+    Points: Integer;             // 이번 판 손익 점수(승자=합산 양수, 패자=자기 지불 음수)
     BalanceAfter: Integer;       // 정산 후 총 보유금
     Flags: TArray<string>;       // 박 뱃지
     ScoreParts: TArray<string>;  // 승자 점수 내역 뱃지
@@ -67,6 +68,7 @@ uses
   FMX.Types,
   Gostop.Draw.Canvas,
   Gostop.Draw.Fonts,
+  Gostop.Board.Dialog.Frame,
   Gostop.Board.Render.Widgets;
 {$ENDREGION}
 
@@ -104,7 +106,7 @@ begin
   var LTopPad := 20.0;
   if FHasTitle then
   begin
-    LTopPad := 52.0;
+    LTopPad := DIALOG_TITLE_H;   // 제목 밴드 아래에서 결과 줄 시작(제목 침범 방지)
   end;
 
   var LRowsTotalH := 0.0;
@@ -183,7 +185,7 @@ begin
   var LTopPad := 20.0;
   if FHasTitle then
   begin
-    LTopPad := 52.0;
+    LTopPad := DIALOG_TITLE_H;   // 제목 밴드 아래에서 결과 줄 시작(제목 침범 방지)
   end;
 
   var LCX := (APanel.Left + APanel.Right) / 2;
@@ -210,47 +212,32 @@ begin
 
     if LRow.HasAmount then
     begin
-      // 박 뱃지(아바타 오른쪽)
-      var LBadgeH := 24.0;
-      var LBadgeY := LY + (ROW_H - LBadgeH) / 2;
-      var LBadgeX := LTextLeft;
-      TGostopFonts.Apply(ACanvas, 13);
-      for var LFlag in LRow.Flags do
-      begin
-        var LBadgeW := ACanvas.TextWidth(LFlag) + 20;
-        var LBadgeR := RectF(LBadgeX, LBadgeY, LBadgeX + LBadgeW, LBadgeY + LBadgeH);
-        ACanvas.FillRound(LBadgeR, LBadgeH / 2, BADGE_RED);
-        ACanvas.DrawLabel(LBadgeR, LFlag, TAlphaColors.White, 13);
-        LBadgeX := LBadgeR.Right + 6;
-      end;
-
-      // 금액 두 줄(위=보유금 강조, 아래=이번 판 손익), 고정폭 안에서 우측 정렬
-      var LAmtR := RectF(LAmountR0 - 20, LY, APanel.Right - 18, LY + ROW_H);
-      var LBalR := RectF(LAmtR.Left, LAmtR.Top + ROW_H * 0.10, LAmtR.Right, LAmtR.Top + ROW_H * 0.58);
-      var LNetR := RectF(LAmtR.Left, LBalR.Bottom, LAmtR.Right, LAmtR.Bottom - ROW_H * 0.06);
-
-      var LBalColor := TAlphaColors.White;
-      var LBalSize := 24.0;
+      // ── 점수 큰 숫자(우측): 승자=합산 점수 금색·크게, 패자=자기 점수 손실색 ──
+      var LPtsColor := NET_LOSS;
+      var LPtsSize := 26.0;
       if LRow.IsWinner then
       begin
-        LBalColor := TAlphaColors.Gold;
-        LBalSize := 27.0;
+        LPtsColor := TAlphaColors.Gold;
+        LPtsSize := 36.0;
       end;
 
-      // 머니 카운트 애니메이션: 100원 단위로 스냅해 차오르거나 깎여내려감(라이브 진행도)
-      var LDisplayBalance := LRow.BalanceAfter;
+      // 점수 카운트업(0 → 최종, 머니 진행도 이징 공유)
+      var LDisplayPts := Abs(LRow.Points);
       if FMoneyProgress() < 1 then
       begin
         var LEase := 1 - Power(1 - FMoneyProgress(), 3);
-        var LBefore := LRow.BalanceAfter - LRow.Amount;
-        LDisplayBalance := LBefore + Round(LRow.Amount * LEase / 100) * 100;
+        LDisplayPts := Round(Abs(LRow.Points) * LEase);
       end;
 
-      ACanvas.Fill.Color := LBalColor;
-      TGostopFonts.Apply(ACanvas, LBalSize);
-      ACanvas.FillText(LBalR, Format('%s원', [FormatFloat('#,##0', LDisplayBalance)]),
+      var LAmtR := RectF(LAmountR0 - 34, LY, APanel.Right - 18, LY + ROW_H);
+      var LPtsR := RectF(LAmtR.Left, LAmtR.Top + ROW_H * 0.14, LAmtR.Right, LAmtR.Top + ROW_H * 0.62);
+      ACanvas.Fill.Color := LPtsColor;
+      TGostopFonts.Apply(ACanvas, LPtsSize);
+      ACanvas.FillText(LPtsR, Format('%d점', [LDisplayPts]),
         False, 1, [], TTextAlign.Trailing, TTextAlign.Center);
 
+      // 금액(작게, 부호색) 점수 아래
+      var LNetR := RectF(LAmtR.Left, LPtsR.Bottom, LAmtR.Right, LAmtR.Bottom - ROW_H * 0.06);
       var LNetSign := '';
       if LRow.Amount > 0 then
       begin
@@ -269,9 +256,51 @@ begin
       end;
 
       ACanvas.Fill.Color := LNetColor;
-      TGostopFonts.Apply(ACanvas, 14);
+      TGostopFonts.Apply(ACanvas, 13);
       ACanvas.FillText(LNetR, Format('%s%s원', [LNetSign, FormatFloat('#,##0', LRow.Amount)]),
         False, 1, [], TTextAlign.Trailing, TTextAlign.Center);
+
+      // ── 박 뱃지(패자): 폭이 넘치면 2줄로 줄바꿈, 세로 중앙 정렬 ──
+      var LBadgeH := 24.0;
+      var LBadgeGap := 6.0;
+      var LBadgeMaxRight := LAmtR.Left - 12;   // 점수 열 왼쪽까지가 뱃지 영역
+
+      // 1) 줄 수 계산
+      TGostopFonts.Apply(ACanvas, 13);
+      var LLineCount := 1;
+      var LSimX := LTextLeft;
+      for var LFlag in LRow.Flags do
+      begin
+        var LW := ACanvas.TextWidth(LFlag) + 20;
+        if (LSimX > LTextLeft) and (LSimX + LW > LBadgeMaxRight) then
+        begin
+          Inc(LLineCount);
+          LSimX := LTextLeft;
+        end;
+
+        LSimX := LSimX + LW + LBadgeGap;
+      end;
+
+      // 2) 세로 중앙 시작 Y + 줄바꿈 그리기
+      var LBadgesTotalH := LLineCount * LBadgeH + (LLineCount - 1) * 4;
+      var LBadgeTop := LY + (ROW_H - LBadgesTotalH) / 2;
+      var LBadgeX := LTextLeft;
+      var LCurLine := 0;
+      for var LFlag in LRow.Flags do
+      begin
+        var LBadgeW := ACanvas.TextWidth(LFlag) + 20;
+        if (LBadgeX > LTextLeft) and (LBadgeX + LBadgeW > LBadgeMaxRight) then
+        begin
+          Inc(LCurLine);
+          LBadgeX := LTextLeft;
+        end;
+
+        var LBadgeY := LBadgeTop + LCurLine * (LBadgeH + 4);
+        var LBadgeR := RectF(LBadgeX, LBadgeY, LBadgeX + LBadgeW, LBadgeY + LBadgeH);
+        ACanvas.FillRound(LBadgeR, LBadgeH / 2, BADGE_RED);
+        ACanvas.DrawLabel(LBadgeR, LFlag, TAlphaColors.White, 13);
+        LBadgeX := LBadgeR.Right + LBadgeGap;
+      end;
     end
     else
     begin

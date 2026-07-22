@@ -158,8 +158,18 @@ begin
     Exit;
   end;
 
-  var LThreatenedCount := 0;
+  // 쇼당은 고가 발생하기 전에만 성립한다 — 누구든 이미 고를 선언했으면 불가.
+  for var P := 0 to AGame.PlayerCount - 1 do
+  begin
+    if AGame.Player(P).GoCount > 0 then
+    begin
+      Exit;
+    end;
+  end;
 
+  var LThreatenedCount := 0;
+  var LUsed := TList<string>.Create;   // 같은 완성패(예: 일광 한 장)로 두 상대를 동시에 위협하지 못하게
+  try
   for var LOpp := 0 to AGame.PlayerCount - 1 do
   begin
     if LOpp = ACaller then
@@ -172,6 +182,7 @@ begin
     begin
       // 상대 먹은패에서 이 족보 장수 + 월 수집
       var LCount := 0;
+      var LOppHasBi := False;   // 상대의 광에 비광이 끼어 있는가(3광 완성 시 2점이라 위협 아님)
       var LMonths := TList<Integer>.Create;
       try
         for var LC in AGame.Player(LOpp).Captured do
@@ -180,6 +191,10 @@ begin
           begin
             Inc(LCount);
             LMonths.Add(LC.Month);
+            if LC.IsBiGwang then
+            begin
+              LOppHasBi := True;
+            end;
           end;
         end;
 
@@ -188,8 +203,12 @@ begin
         begin
           for var LH in AGame.Player(ACaller).Hand do
           begin
-            if InGroup(LH, LGroup) and (LMonths.IndexOf(LH.Month) < 0) then
+            // 광은 비광이 끼면 3광=2점이라 위협이 아니다 — 상대 2장이나 완성패가 비광이면 제외.
+            if InGroup(LH, LGroup) and (LMonths.IndexOf(LH.Month) < 0)
+              and (LUsed.IndexOf(LH.AssetId) < 0)   // 다른 상대 위협에 이미 쓴 완성패는 재사용 금지
+              and ((LGroup <> sgGwang) or ((not LOppHasBi) and (not LH.IsBiGwang))) then
             begin
+              LUsed.Add(LH.AssetId);
               var LThreat: TShodangThreat;
               LThreat.Opponent := LOpp;
               LThreat.Group := GroupName(LGroup);
@@ -218,6 +237,9 @@ begin
 
   // 두 상대 모두 완성 위협해야 쇼당 성립
   Result.Callable := LThreatenedCount = 2;
+  finally
+    LUsed.Free;
+  end;
 end;
 
 class function TShodang.Resolve(const ACaller, AOppA, AOppB: Integer; const AAccA, AAccB: Boolean): TShodangDecision;

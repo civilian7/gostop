@@ -68,6 +68,7 @@ type
     FGoCount: Integer;
     FLastGoScore: Integer;
     FShakeCount: Integer;
+    FBombCount: Integer;
     FCardDebt: Integer;
     FPendingShakeMonth: Integer;
     FBbeokCount: Integer;
@@ -87,8 +88,10 @@ type
     property GoCount: Integer read FGoCount write FGoCount;
     /// <summary>마지막으로 고를 선언(또는 점수 확정)한 시점의 점수. 재-고 판정에 사용.</summary>
     property LastGoScore: Integer read FLastGoScore write FLastGoScore;
-    /// <summary>흔들기·폭탄으로 누적된 배수 횟수(정산 시 각 ×2).</summary>
+    /// <summary>흔들기·폭탄으로 누적된 배수 횟수(정산 시 각 ×2). 폭탄분 포함.</summary>
     property ShakeCount: Integer read FShakeCount write FShakeCount;
+    /// <summary>폭탄으로 누적된 배수 횟수(표시용). 순수 흔들기 = ShakeCount - BombCount.</summary>
+    property BombCount: Integer read FBombCount write FBombCount;
     /// <summary>폭탄으로 진 카드빚. 이 횟수만큼 자기 턴에 손패 대신 '뒤집기만' 할 수 있다.</summary>
     property CardDebt: Integer read FCardDebt write FCardDebt;
     /// <summary>흔들기를 선언한 월(0=없음). 이 월을 실제로 내야 흔들기가 성립한다.</summary>
@@ -178,6 +181,10 @@ type
     GoCount: Integer;
     /// <summary>고로만 적용된 배수(표시용, 예: 4고=4). 3고 미만이면 1.</summary>
     GoMultiplier: Integer;
+    /// <summary>승자의 흔들기·폭탄 누적 횟수(정산 배수 각 ×2, 표시용). 순수 흔들기 = ShakeCount - BombCount.</summary>
+    ShakeCount: Integer;
+    /// <summary>승자의 폭탄 횟수(표시용).</summary>
+    BombCount: Integer;
   end;
 
   /// <summary>
@@ -218,6 +225,9 @@ type
     FFlipHandMonth: Integer;
     FFlipHandCaptured: Boolean;
     FFlipHandPlaced: Boolean;
+    {$IFDEF SIMULATOR}
+    FSimRecord: Boolean;   // 시뮬 기록 대상 마스터 엔진만 True. AI 수읽기용 시뮬 엔진은 False(기본).
+    {$ENDIF}
     function ScoreAndFinish(const APlayer: TPlayer): Boolean;
     procedure AddEvent(const AKind: TPlayEventKind; const APlayerIndex: Integer; const AMonth: Integer; const AText: string;
       const AVictimIndex: Integer = -1);
@@ -230,6 +240,7 @@ type
     function DrawNonBonus(const APlayer: TPlayer; out ACard: THwatuCard): Boolean;
     procedure AdvanceTurn;
     function CanAct(const APlayerIndex: Integer): Boolean;
+    function HasMoreToPlay(const APlayer: TPlayer): Boolean;
     function MatchIndices(const AMonth: Integer): TArray<Integer>;
     procedure CaptureInto(const ACaptured: TList<THwatuCard>; const AIndices: TArray<Integer>; const AChoice: Integer);
     function CaptureRank(const ACard: THwatuCard): Integer;
@@ -370,6 +381,14 @@ type
     ///   UI가 실시간으로 반응할 때 사용(폴링 불필요). 히스토리 리스트는 그대로 유지된다.
     /// </summary>
     property OnEvent: TProc<TPlayEvent> read FOnEvent write FOnEvent;
+    {$IFDEF SIMULATOR}
+    /// <summary>
+    ///   이 엔진의 액션을 시뮬 기록 버퍼에 남길지 여부(기본 False). 시뮬레이터가 실제 진행에 쓰는
+    ///   '마스터' 엔진에만 True로 켠다. AI가 수읽기용으로 만드는 시뮬 엔진은 False로 두어야
+    ///   롤아웃의 DeclareGo/DeclareStop 등이 기록에 섞이지 않는다.
+    /// </summary>
+    property SimRecord: Boolean read FSimRecord write FSimRecord;
+    {$ENDIF}
   end;
 
   /// <summary>
@@ -384,6 +403,13 @@ type
 
 implementation
 
+{$IFDEF SIMULATOR}
+{$REGION 'uses'}
+uses
+  Gostop.Sim.Replay;   // 시뮬레이터 빌드에서만: 엔진 액션을 기록(재생용). 프로덕션엔 없음.
+{$ENDREGION}
+{$ENDIF}
+
 {$REGION 'TPlayer'}
 constructor TPlayer.Create(const AName: string);
 begin
@@ -394,6 +420,7 @@ begin
   FGoCount := 0;
   FLastGoScore := 0;
   FShakeCount := 0;
+  FBombCount := 0;
   FCardDebt := 0;
   FPendingShakeMonth := 0;
   FBbeokCount := 0;
@@ -455,6 +482,7 @@ begin
     Result.Player(I).GoCount := FPlayers[I].GoCount;
     Result.Player(I).LastGoScore := FPlayers[I].LastGoScore;
     Result.Player(I).ShakeCount := FPlayers[I].ShakeCount;
+    Result.Player(I).BombCount := FPlayers[I].BombCount;
     Result.Player(I).CardDebt := FPlayers[I].CardDebt;
     Result.Player(I).PendingShakeMonth := FPlayers[I].PendingShakeMonth;   // 흔들기 커밋 보존(누락 시 시뮬 배수 왜곡)
     Result.Player(I).BbeokCount := FPlayers[I].BbeokCount;
@@ -941,8 +969,8 @@ begin
       AddEvent(pekPlace, FState.Current, LDraw.Month, Format('%s 뒤집은 카드 바닥에 놓음', [APlayer.Name]));
     end;
 
-    // 뒤집기로 바닥을 비우면 쓸. 단, 손패 소진(마지막 장) 상태에선 쓸 불인정
-    if (FState.Floor.Count = 0) and (LCaptured.Count > 0) and (APlayer.Hand.Count > 0) then
+    // 뒤집기로 바닥을 비우면 쓸. 단, 더 둘 게 없는 마지막 상태에선 쓸 불인정(카드빚 남으면 인정).
+    if (FState.Floor.Count = 0) and (LCaptured.Count > 0) and HasMoreToPlay(APlayer) then
     begin
       AddEvent(pekSseul, FState.Current, LDraw.Month, APlayer.Name + ' 싹쓸이!');
       StealPiFromOthers(FState.Current);
@@ -954,11 +982,16 @@ begin
   end;
 end;
 
+function TTurnEngine.HasMoreToPlay(const APlayer: TPlayer): Boolean;
+begin
+  // 낼 손패가 있거나, 폭탄 카드빚이 남아 있고 뒤집을 뒷패가 있으면 아직 더 둘 게 남았다.
+  // 쪽·따닥·싹쓸이의 '마지막 장 불인정' 판정에도 쓴다 — 카드빚이 남으면 마지막 장이 아니므로 보너스를 인정한다.
+  Result := (APlayer.Hand.Count > 0) or ((APlayer.CardDebt > 0) and (FState.Stock.Count > 0));
+end;
+
 function TTurnEngine.CanAct(const APlayerIndex: Integer): Boolean;
 begin
-  // 낼 손패가 있거나, 폭탄 카드빚이 남아 있고 뒤집을 뒷패가 있으면 행동 가능.
-  var LPlayer := FState.Player(APlayerIndex);
-  Result := (LPlayer.Hand.Count > 0) or ((LPlayer.CardDebt > 0) and (FState.Stock.Count > 0));
+  Result := HasMoreToPlay(FState.Player(APlayerIndex));
 end;
 
 procedure TTurnEngine.AdvanceTurn;
@@ -995,6 +1028,13 @@ end;
 
 function TTurnEngine.PlayHandCard(const AHandIndex: Integer; const AFloorChoice: Integer): Boolean;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkPlayCard, FState.Current, AHandIndex, AFloorChoice, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpPlaying then
   begin
     raise EHwatuError.Create('지금은 손패를 낼 단계가 아닙니다.');
@@ -1225,8 +1265,9 @@ begin
       AddEvent(pekPlace, FState.Current, LMonth, Format('%s 못 먹고 바닥에 놓음', [LPlayer.Name]));
     end;
 
-    // 마지막 장(손패 소진)에선 쪽·따닥·쓸 등 보너스 이벤트를 인정하지 않는다.
-    var LNotLast := LPlayer.Hand.Count > 0;
+    // 마지막 장(더 둘 게 없음)에선 쪽·따닥·쓸 등 보너스 이벤트를 인정하지 않는다.
+    // 단, 폭탄 카드빚이 남아 뒤집기를 더 해야 하면 마지막 장이 아니므로 보너스를 인정한다(HasMoreToPlay).
+    var LNotLast := HasMoreToPlay(LPlayer);
     var LSseul := (FState.Floor.Count = 0) and (LCaptured.Count > 0) and LNotLast;
 
     if LTtadak and LNotLast then
@@ -1256,6 +1297,13 @@ end;
 
 procedure TTurnEngine.ResolveBonusDraw(const AStockIndex: Integer);
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkBonusDraw, FState.Current, AStockIndex, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpAwaitingBonusDraw then
   begin
     raise EHwatuError.Create('보너스 뽑기 대기 단계가 아닙니다.');
@@ -1333,6 +1381,13 @@ end;
 
 function TTurnEngine.ResolveFlipChoice(const AOrdinal: Integer): Boolean;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkFlipChoice, FState.Current, AOrdinal, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpAwaitingFlipChoice then
   begin
     raise EHwatuError.Create('뒤집기 선택 대기 단계가 아닙니다.');
@@ -1357,21 +1412,21 @@ begin
   LPlayer.Captured.Add(LChosen);
   AddEvent(pekCapture, FState.Current, FFlipCard.Month, Format('%s 뒤집어 2장 먹음', [LPlayer.Name]));
 
-  // 따닥/쪽 (마지막 장이면 인정 안 함)
-  if (LPlayer.Hand.Count > 0) and FFlipHandCaptured and (FFlipCard.Month = FFlipHandMonth) then
+  // 따닥/쪽 (마지막 장이면 인정 안 함 — 카드빚이 남으면 마지막 장이 아니므로 인정)
+  if HasMoreToPlay(LPlayer) and FFlipHandCaptured and (FFlipCard.Month = FFlipHandMonth) then
   begin
     AddEvent(pekTtadak, FState.Current, FFlipCard.Month, LPlayer.Name + ' 따닥!');
     StealPiFromOthers(FState.Current);
   end
   else
-  if (LPlayer.Hand.Count > 0) and FFlipHandPlaced and (FFlipCard.Month = FFlipHandMonth) then
+  if HasMoreToPlay(LPlayer) and FFlipHandPlaced and (FFlipCard.Month = FFlipHandMonth) then
   begin
     AddEvent(pekJjok, FState.Current, FFlipCard.Month, LPlayer.Name + ' 쪽!');
     StealPiFromOthers(FState.Current);
   end;
 
-  // 쓸(마지막 장 제외)
-  if (FState.Floor.Count = 0) and (LPlayer.Hand.Count > 0) then
+  // 쓸(마지막 장 제외 — 카드빚이 남으면 인정)
+  if (FState.Floor.Count = 0) and HasMoreToPlay(LPlayer) then
   begin
     AddEvent(pekSseul, FState.Current, FFlipCard.Month, LPlayer.Name + ' 싹쓸이!');
     StealPiFromOthers(FState.Current);
@@ -1387,6 +1442,13 @@ end;
 
 procedure TTurnEngine.DeclareGo;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkGo, FState.Current, 0, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpAwaitingGoStop then
   begin
     raise EHwatuError.Create('고/스톱 대기 단계가 아닙니다.');
@@ -1424,6 +1486,13 @@ end;
 
 procedure TTurnEngine.DeclareStop;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkStop, FState.Current, 0, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpAwaitingGoStop then
   begin
     raise EHwatuError.Create('고/스톱 대기 단계가 아닙니다.');
@@ -1437,6 +1506,13 @@ end;
 // 쇼당(둘 다 수락) 등으로 그 판을 무효(나가리) 처리한다.
 procedure TTurnEngine.DeclareNagari;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkNagari, FState.Current, 0, 0, 0);
+  end;
+  {$ENDIF}
+
   FState.Phase := gpFinished;
   FState.Winner := -1;
   AddEvent(pekPlace, FState.Current, 0, '쇼당 — 나가리');
@@ -1538,6 +1614,8 @@ begin
     Result[P].Meongbak := LSettle.Meongbak;
     Result[P].GoCount := LWinnerP.GoCount;
     Result[P].GoMultiplier := LSettle.GoMultiplier;
+    Result[P].ShakeCount := LWinnerP.ShakeCount;   // 승자의 흔들·폭탄(배수 표시용)
+    Result[P].BombCount := LWinnerP.BombCount;
     Result[P].ReverseGo := LSettle.ReverseGo;
     Result[P].GukjinAsPi := LLoserBreak.GukjinAsPi;
     LTotalToWinner := LTotalToWinner + LSettle.Points;
@@ -1568,6 +1646,8 @@ begin
 
   Result[LWinner].Net := LTotalToWinner;
   Result[LWinner].ReverseGo := LWinnerP.ReverseGo;   // 승자 줄에 '역고' 뱃지를 붙이기 위함
+  Result[LWinner].ShakeCount := LWinnerP.ShakeCount;
+  Result[LWinner].BombCount := LWinnerP.BombCount;
 end;
 
 function TTurnEngine.CanDeclareChongtong(const APlayerIndex: Integer; out AMonth: Integer): Boolean;
@@ -1602,6 +1682,13 @@ end;
 
 procedure TTurnEngine.DeclareChongtong(const APlayerIndex: Integer);
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkChongtong, APlayerIndex, APlayerIndex, 0, 0);
+  end;
+  {$ENDIF}
+
   var LMonth: Integer;
   if not CanDeclareChongtong(APlayerIndex, LMonth) then
   begin
@@ -1658,6 +1745,13 @@ end;
 
 procedure TTurnEngine.DeclareShake(const AMonth: Integer);
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkShake, FState.Current, AMonth, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpPlaying then
   begin
     raise EHwatuError.Create('지금은 흔들 수 있는 단계가 아닙니다.');
@@ -1691,6 +1785,13 @@ end;
 
 function TTurnEngine.PlayBomb(const AMonth: Integer): Boolean;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkBomb, FState.Current, AMonth, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpPlaying then
   begin
     raise EHwatuError.Create('지금은 폭탄을 칠 단계가 아닙니다.');
@@ -1730,8 +1831,9 @@ begin
     LPlayer.Captured.AddRange(LCaptured);
     AddEvent(pekBomb, FState.Current, AMonth, Format('%s 폭탄! (%d월)', [LPlayer.Name, AMonth]));
 
-    // 폭탄은 흔들기처럼 배수 ×2, 상대 피 1장씩
+    // 폭탄은 흔들기처럼 배수 ×2, 상대 피 1장씩. BombCount는 정산창 표시용(배수는 ShakeCount가 담당).
     LPlayer.ShakeCount := LPlayer.ShakeCount + 1;
+    LPlayer.BombCount := LPlayer.BombCount + 1;
     StealPiFromOthers(FState.Current);
 
     // 카드빚: 일반 턴(1장) 대비 여분 (낸 장수 - 1)장 → 이후 '뒤집기만' 턴으로 갚는다
@@ -1754,6 +1856,13 @@ end;
 
 function TTurnEngine.FlipOnly: Boolean;
 begin
+  {$IFDEF SIMULATOR}
+  if FSimRecord then
+  begin
+    SimRecordMove(smkFlipOnly, FState.Current, 0, 0, 0);
+  end;
+  {$ENDIF}
+
   if FState.Phase <> gpPlaying then
   begin
     raise EHwatuError.Create('지금은 뒤집기만 할 단계가 아닙니다.');

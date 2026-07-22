@@ -108,9 +108,11 @@ begin
 
   var LFace := RectF(ARect.Left, ARect.Top + LDrop, ARect.Right, ARect.Bottom - RAISE_H + LDrop);
   ACanvas.FillRoundGradient(LFace, RADIUS, LTop, LBottom);
-  // 상단 이너 하이라이트(살짝 볼록해 보이게) + 은은한 테두리
-  ACanvas.StrokeRound(RectF(LFace.Left + 1, LFace.Top + 1, LFace.Right - 1, LFace.Top + LFace.Height * 0.5),
-    RADIUS - 1, TPalette.BtnTopHighlight, 1);
+  // 상단 모서리 하이라이트(윗변만 — 반높이 사각형을 stroke 하면 중앙에 가로선이 생기므로 선 하나로)
+  ACanvas.Stroke.Kind := TBrushKind.Solid;
+  ACanvas.Stroke.Color := TPalette.BtnTopHighlight;
+  ACanvas.Stroke.Thickness := 1.4;
+  ACanvas.DrawLine(PointF(LFace.Left + RADIUS, LFace.Top + 1.6), PointF(LFace.Right - RADIUS, LFace.Top + 1.6), 1);
   ACanvas.StrokeRound(LFace, RADIUS, TPalette.BorderSoft, 1);
   ACanvas.DrawLabel(LFace, ACaption, TPalette.BtnCaption, AFontSize);
 end;

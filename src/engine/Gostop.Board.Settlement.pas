@@ -22,6 +22,8 @@ type
     HasAmount: Boolean;
     /// <summary>이번 게임에서 딴/잃은 금액(부호 포함).</summary>
     Amount: Integer;
+    /// <summary>이번 게임 손익 점수(부호 포함). 승자=두 패자 지불 합(양수), 패자=자기 지불(음수).</summary>
+    Points: Integer;
     /// <summary>이번 정산 반영 후 그 좌석의 총 보유 금액.</summary>
     BalanceAfter: Integer;
     /// <summary>박 뱃지들(피박/광박/고박/멍박/쇼당독박 등).</summary>
@@ -120,6 +122,18 @@ begin
   if (not AResult.ReverseGo) and (AResult.GoMultiplier > 1) then
   begin
     Result := Result + [Format('%d고×%d', [AResult.GoCount, AResult.GoMultiplier])];
+  end;
+
+  // 흔들기·폭탄 배수(각 ×2). 순수 흔들기 = ShakeCount - BombCount(폭탄분 제외).
+  var LShakes := AResult.ShakeCount - AResult.BombCount;
+  if LShakes > 0 then
+  begin
+    Result := Result + [Format('흔들×%d', [1 shl LShakes])];
+  end;
+
+  if AResult.BombCount > 0 then
+  begin
+    Result := Result + [Format('폭탄×%d', [1 shl AResult.BombCount])];
   end;
 
   if AResult.Pibak then
@@ -341,6 +355,7 @@ begin
       LWinRow.IsWinner := True;
       LWinRow.HasAmount := True;
       LWinRow.Amount := LNet4[LWinnerSeat] * AInput.MoneyPerPoint * AInput.Stakes;
+      LWinRow.Points := LNet4[LWinnerSeat] * AInput.Stakes;
       LWinRow.BalanceAfter := LMoney[AInput.GameToPhysical[AGame.Winner]];
       LWinRow.Flags := nil;
       var LWinBreakdown4 := AEngine.ScoreOf(AGame.Winner);
@@ -367,6 +382,7 @@ begin
           LRow.IsWinner := False;
           LRow.HasAmount := True;
           LRow.Amount := LNet4[S] * AInput.MoneyPerPoint * AInput.Stakes;
+          LRow.Points := LNet4[S] * AInput.Stakes;
           LRow.BalanceAfter := LMoney[(AInput.NextStartPos + S) mod 4];
           LRow.Flags := LSeatFlag[S];
           LRows.Add(LRow);
@@ -380,6 +396,7 @@ begin
       LWinRow.IsWinner := True;
       LWinRow.HasAmount := True;
       LWinRow.Amount := LSettle[AGame.Winner].Net * AInput.MoneyPerPoint * AInput.Stakes;
+      LWinRow.Points := LSettle[AGame.Winner].Net * AInput.Stakes;
       LWinRow.BalanceAfter := LMoney[AInput.GameToPhysical[AGame.Winner]];
       LWinRow.Flags := nil;
       var LWinBreakdown3 := AEngine.ScoreOf(AGame.Winner);
@@ -411,6 +428,7 @@ begin
           LRow.IsWinner := False;
           LRow.HasAmount := True;
           LRow.Amount := LSettle[I].Net * AInput.MoneyPerPoint * AInput.Stakes;
+          LRow.Points := LSettle[I].Net * AInput.Stakes;
           LRow.BalanceAfter := LMoney[AInput.GameToPhysical[I]];
           LRow.Flags := LFlags;
           LRows.Add(LRow);

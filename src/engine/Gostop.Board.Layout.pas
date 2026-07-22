@@ -25,6 +25,10 @@ const
   PANEL_INFO_H = 86;
   PANEL_H = PANEL_W + PANEL_INFO_H;   // 198
 
+  // 사람(하단) 손패 카드 배율. 풀 크기면 먹은패가 위로 밀려 공동영역을 침범하므로 살짝 줄인다.
+  // DrawHandList(그리기)와 CapturedFanRender.Spec(먹은패 기준 손패top)이 같은 값을 써야 한다.
+  HUMAN_HAND_SCALE = 0.82;
+
 type
   /// <summary>
   ///   보드 좌표 계산(순수 기하). 컨트롤 크기(Width·Height)만으로 좌석 영역·카드 크기·패널 위치를
@@ -99,15 +103,15 @@ begin
     spBottom:
       begin
         // 하단 중앙 패널 + 손패 + 획득 2행 공간 확보를 위해 위로 확장
-        Result := RectF(AWidth * 0.21, LT + LH * 0.50, AWidth * 0.79, LT + LH * 0.955);
+        Result := RectF(AWidth * 0.21, LT + LH * 0.50, AWidth * 0.79, LT + LH * 0.994);
       end;
     spLeft:
       begin
-        Result := RectF(AWidth * 0.004, LT + LH * 0.02, AWidth * 0.20, LT + LH * 0.955);
+        Result := RectF(AWidth * 0.004, LT + LH * 0.02, AWidth * 0.20, LT + LH * 0.994);
       end;
   else
     begin
-      Result := RectF(AWidth * 0.80, LT + LH * 0.02, AWidth * 0.996, LT + LH * 0.955);
+      Result := RectF(AWidth * 0.80, LT + LH * 0.02, AWidth * 0.996, LT + LH * 0.994);
     end;
   end;
 end;

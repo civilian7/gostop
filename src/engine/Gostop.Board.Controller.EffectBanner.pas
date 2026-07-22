@@ -41,6 +41,12 @@ type
     function  Busy: Boolean;
     /// <summary>배너를 큐에 넣는다. 아무것도 진행 중이 아니면 즉시 표시를 시작한다.</summary>
     procedure Enqueue(const AText: string);
+    /// <summary>
+    ///   지금 표시 중이던 배너를 끊고 이 배너를 '즉시' 표시한다(현재 동작의 소리·흔들림과 동기를 맞추기
+    ///   위함 — 예: 폭탄 소리는 그 순간 나는데 '폭탄!' 배너는 큐 지연으로 늦게 뜨는 문제 해소).
+    ///   기존 큐에 남은 배너는 이 배너가 끝난 뒤 이어서 표시된다.
+    /// </summary>
+    procedure ShowNow(const AText: string);
     /// <summary>표시·큐·타이머를 모두 정리한다(판 전환·타이틀 복귀). OnDrained 는 호출되지 않는다.</summary>
     procedure Reset;
     /// <summary>현재 표시 중인 문구('' = 없음) — 렌더(DrawEffectBanner)가 읽는다.</summary>
@@ -86,6 +92,23 @@ begin
   begin
     ShowNext;
   end;
+end;
+
+procedure TEffectBanner.ShowNow(const AText: string);
+begin
+  if AText = '' then
+  begin
+    Exit;
+  end;
+
+  // 표시 중이던(이전 턴의) 배너를 끊고 이 배너를 즉시 표시 — 소리·흔들림과 같은 순간에 뜨게 한다.
+  // FQueue/FQueueIdx(남은 배너)는 그대로 두어, 이 배너 표시가 끝나면 TimerTick→ShowNext 로 이어진다.
+  FText := AText;
+  FGap := False;
+  FTimer.Interval := SHOW_MS;
+  FTimer.Enabled := False;
+  FTimer.Enabled := True;
+  FHost.RequestRepaint;
 end;
 
 procedure TEffectBanner.Reset;

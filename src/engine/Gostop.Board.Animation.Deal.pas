@@ -76,7 +76,7 @@ end;
 // 카드 다발이 뭉쳐 보이도록 좁은 반경 안에서 무작위 위치·각도로 재배치한다.
 procedure TShuffleAnimation.RandomizeLayout;
 begin
-  var LCen := FHost.CenterRegion;
+  var LCen := FHost.CommonAreaRect;   // 공동영역 중앙에서 섞는다(예전엔 상단 얇은 CenterRegion 기준)
   var LCS := FHost.CardSize;
   var LMidX := (LCen.Left + LCen.Right) / 2;
   var LMidY := (LCen.Top + LCen.Bottom) / 2;
@@ -153,10 +153,10 @@ begin
   var LCS := FHost.CardSize;
   var LDeckPt := FHost.DealDeckPoint;
 
-  // 뒷패 스택(뒷면 겹침)
+  // 뒷패 스택(뒷면 겹침) — 플레이 중 뒷패와 같은 풀 크기로(예전엔 0.8배라 딜 때 작아 보였다)
   for var I := 2 downto 0 do
   begin
-    FHost.DrawCardRotated(LDeckPt.X - I * 2, LDeckPt.Y - I * 2, LCS.Width * 0.8, LCS.Height * 0.8, 0, '', True);
+    FHost.DrawCardRotated(LDeckPt.X - I * 2, LDeckPt.Y - I * 2, LCS.Width, LCS.Height, 0, '', True);
   end;
 
   // 착지한 카드

@@ -82,12 +82,15 @@ type
     /// <param name="AGwangUnitPrice">광 1개당 단가.</param>
     /// <param name="AOptions">점수 규칙 옵션.</param>
     /// <param name="AStakes">판돈 배수(기본 1). 게임 정산(승패)에 곱해진다. 광값은 배수 미적용.</param>
+    /// <param name="ARecord">시뮬 기록 모드에서 실제 진행 엔진의 액션을 기록할지(기본 False).</param>
     /// <exception cref="EHwatuError">AI가 4명이 아니면 발생.</exception>
     class function Run(const ADeck: TDeck; const AAis: array of IPlayerAgent; const ADecisions: TFourDecisions;
-      const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer = 1): TFourGameResult; static;
+      const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer = 1;
+      const ARecord: Boolean = False): TFourGameResult; static;
     /// <summary>표준 결정(광팔기)으로 한 라운드를 진행합니다.</summary>
     class function RunAuto(const ADeck: TDeck; const AAis: array of IPlayerAgent;
-      const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer = 1): TFourGameResult; static;
+      const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer = 1;
+      const ARecord: Boolean = False): TFourGameResult; static;
     /// <summary>
     ///   나가리 판돈 이월 규칙: 나가리이고 참가자 전원이 동의하면 다음 판돈을 2배로, 아니면 1로 리셋합니다.
     /// </summary>
@@ -140,7 +143,8 @@ end;
 
 {$REGION 'TFourGame'}
 class function TFourGame.Run(const ADeck: TDeck; const AAis: array of IPlayerAgent; const ADecisions: TFourDecisions;
-  const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer): TFourGameResult;
+  const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer;
+  const ARecord: Boolean): TFourGameResult;
 begin
   if Length(AAis) <> 4 then
   begin
@@ -180,6 +184,9 @@ begin
     try
       var LEngine := TTurnEngine.Create(LGame, AOptions);
       try
+        {$IFDEF SIMULATOR}
+        LEngine.SimRecord := ARecord;   // 실제 진행 엔진만 기록(AI 시뮬 엔진은 기록 안 함)
+        {$ENDIF}
         LEngine.ApplyFloorBonus;   // 바닥 보너스패는 선이 획득 + 뒷패에서 보충
         LEngine.ApplyHandChongtong;
         while (LGame.Phase <> gpFinished) and (Result.Plays < 8000) do
@@ -214,9 +221,10 @@ begin
 end;
 
 class function TFourGame.RunAuto(const ADeck: TDeck; const AAis: array of IPlayerAgent;
-  const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer): TFourGameResult;
+  const AGwangUnitPrice: Integer; const AOptions: TScoreOptions; const AStakes: Integer;
+  const ARecord: Boolean): TFourGameResult;
 begin
-  Result := Run(ADeck, AAis, TFourDecisions.Standard, AGwangUnitPrice, AOptions, AStakes);
+  Result := Run(ADeck, AAis, TFourDecisions.Standard, AGwangUnitPrice, AOptions, AStakes, ARecord);
 end;
 
 class function TFourGame.NextStakes(const ACurrentStakes: Integer; const AWasNagari: Boolean; const AAllAgree: Boolean): Integer;

@@ -11,6 +11,7 @@ uses
   Gostop.Engine.AI in 'engine\Gostop.Engine.AI.pas',
   Gostop.Engine.Characters in 'engine\Gostop.Engine.Characters.pas',
   Gostop.Engine.Settings in 'engine\Gostop.Engine.Settings.pas',
+  Gostop.Sim.Replay in 'engine\Gostop.Sim.Replay.pas',
   Gostop.Board.Layout in 'engine\Gostop.Board.Layout.pas',
   Gostop.Draw.Palette in 'engine\Gostop.Draw.Palette.pas',
   Gostop.Draw.Canvas in 'engine\Gostop.Draw.Canvas.pas',

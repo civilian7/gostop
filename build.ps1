@@ -1,6 +1,11 @@
 # Gostop FMX 앱 빌드 스크립트 (Win64)
-# 사용: powershell -ExecutionPolicy Bypass -File build.ps1
-# 구조: src\(프로그램) + src\engine\(유닛) → bin\Gostop.exe, assets → bin\assets 동기화
+# 사용: powershell -ExecutionPolicy Bypass -File build.ps1            (프로덕션 → bin\Gostop.exe)
+#       powershell -ExecutionPolicy Bypass -File build.ps1 -Simulator  (재생 빌드 → bin\GostopReplay.exe)
+# -Simulator: {$DEFINE SIMULATOR}로 --replay 재생 기능을 포함한 앱을 별도 exe/별도 dcu로 빌드.
+#             프로덕션 bin\Gostop.exe 는 건드리지 않는다(assets\help는 프로덕션 빌드분을 공유).
+param(
+  [switch]$Simulator
+)
 $ErrorActionPreference = 'Stop'
 
 $Dcc = 'C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\dcc64.exe'
@@ -9,15 +14,33 @@ $Lib = 'C:\Program Files (x86)\Embarcadero\Studio\37.0\lib\win64\release'
 $Root = $PSScriptRoot
 
 New-Item -ItemType Directory -Force "$Root\bin" | Out-Null
-New-Item -ItemType Directory -Force "$Root\src\dcu" | Out-Null
 
 # 1) 매니페스트+아이콘 → .res (PerMonitorV2 High-DPI, 고도리 아이콘)
 Set-Location "$Root\src"
 & $Cgrc 'Gostop.rc' '-foGostop.res'
 if ($LASTEXITCODE -ne 0) { throw 'cgrc 실패' }
 
-# 2) FMX 앱 컴파일 → bin\Gostop.exe (dcu는 src\dcu)
 $NS = 'System;System.Win;Winapi;System.Types;FMX;Data;Xml'
+
+if ($Simulator) {
+  # 2s) 재생 빌드 → bin\GostopReplay.exe (SIMULATOR 정의, dcu는 src\dcu_replay로 격리)
+  New-Item -ItemType Directory -Force "$Root\src\dcu_replay" | Out-Null
+  $Tmp = "$Root\bin\_repltmp"
+  New-Item -ItemType Directory -Force $Tmp | Out-Null
+  & $Dcc "-NS$NS" "-U$Lib" "-DSIMULATOR" "-E$Tmp" "-NU$Root\src\dcu_replay" 'Gostop.dpr'
+  if ($LASTEXITCODE -ne 0) { throw 'dcc64 실패(-Simulator)' }
+  Move-Item -Force "$Tmp\Gostop.exe" "$Root\bin\GostopReplay.exe"
+  Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+  Set-Location $Root
+  Write-Host ''
+  Write-Host '재생 빌드 완료: bin\GostopReplay.exe  (사용: bin\GostopReplay.exe --replay <파일>)' -ForegroundColor Green
+  Write-Host '  assets/help는 프로덕션 빌드(build.ps1)의 bin\ 동기화분을 공유합니다.' -ForegroundColor DarkGray
+  return
+}
+
+New-Item -ItemType Directory -Force "$Root\src\dcu" | Out-Null
+
+# 2) FMX 앱 컴파일 → bin\Gostop.exe (dcu는 src\dcu)
 & $Dcc "-NS$NS" "-U$Lib" "-E$Root\bin" "-NU$Root\src\dcu" 'Gostop.dpr'
 if ($LASTEXITCODE -ne 0) { throw 'dcc64 실패' }
 Set-Location $Root

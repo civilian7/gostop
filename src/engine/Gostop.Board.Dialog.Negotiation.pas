@@ -68,7 +68,7 @@ end;
 
 procedure TNegotiationDialog.BuildButtons;
 begin
-  FBtnJoin := AddButton('참가', dbkPrimary,
+  FBtnJoin := AddButton('못먹어도 고~~', dbkPrimary,
     procedure
     begin
       if Assigned(FOnDecide) then
@@ -77,7 +77,7 @@ begin
       end;
     end);
 
-  FBtnPass := AddButton('포기', dbkDanger,
+  FBtnPass := AddButton('에이~ 죽어!', dbkDanger,
     procedure
     begin
       if Assigned(FOnDecide) then
@@ -96,7 +96,7 @@ begin
   var LCount := Length(FHand);
   if (LCount > 0) and (FCardH > 0) then
   begin
-    var LCardH := LRegion.Height * 0.94;
+    var LCardH := LRegion.Height * 0.72;   // 카드를 조금 작게(예전 0.94는 너무 커 부담)
     var LCardW := LCardH * (FCardW / FCardH);   // 원본 카드 비율 유지
     var LStep := Min(LCardW * 0.5, (LRegion.Width - 24) / LCount);   // 카드 폭의 절반씩 겹침(뚜렷한 부채)
     var LStartX := (LRegion.Left + LRegion.Right) / 2 - (LStep * (LCount - 1) + LCardW) / 2;
@@ -118,9 +118,9 @@ begin
     end;
   end;
 
-  var LBtnW := 140.0;
+  var LBtnW := 210.0;   // 대사 라벨이 길어 넓게
   var LBtnH := 48.0;
-  var LGap := 30.0;
+  var LGap := 26.0;
   var LCX := (APanel.Left + APanel.Right) / 2;
   var LBtnY := APanel.Bottom - LBtnH - 18;
 

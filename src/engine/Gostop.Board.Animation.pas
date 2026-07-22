@@ -31,6 +31,8 @@ type
     function GetGameSpeed: Single;
     /// <summary>바닥·더미가 놓이는 중앙 영역(흔들림 오프셋 반영됨).</summary>
     function CenterRegion: TRectF;
+    /// <summary>공동 영역(바닥·뒷패가 놓이는 판 중앙, 사람 위까지 확장). 섞기 연출은 이 중앙을 기준으로 한다.</summary>
+    function CommonAreaRect: TRectF;
     /// <summary>현재 카드 한 장의 크기.</summary>
     function CardSize: TSizeF;
     /// <summary>흔들기 연출의 현재 좌우 오프셋(px). 고정 표시물은 이 값을 상쇄해 안 떨게 한다.</summary>

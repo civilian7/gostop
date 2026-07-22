@@ -14,6 +14,14 @@ uses
   FMX.Graphics;
 {$ENDREGION}
 
+const
+  /// <summary>
+  ///   제목 밴드 높이(px). 제목 글자(Top+16~50)와 구분선(Top+56) 아래로 본문이 시작해야 하는 표준
+  ///   오프셋. 제목이 있는 다이얼로그는 본문 상단과 PanelHeight 의 제목 몫을 모두 이 값으로 맞춘다 —
+  ///   콘텐츠가 제목을 침범하지 않도록 하는 단일 기준값.
+  /// </summary>
+  DIALOG_TITLE_H = 74.0;
+
 type
   /// <summary>다이얼로그 공통 프레임 렌더러(순수 — 게임 상태 비의존).</summary>
   TDialogFrame = record

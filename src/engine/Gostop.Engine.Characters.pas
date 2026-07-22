@@ -63,6 +63,8 @@ type
     class function SadImageOf(const AIndex: Integer): string; static;
     /// <summary>화남(패배·박 당함) 아바타 이미지의 <c>assets\avatars</c> 기준 상대 경로. 범위 밖이면 빈 문자열.</summary>
     class function AngryImageOf(const AIndex: Integer): string; static;
+    /// <summary>고민(고·스톱 결정) 아바타 이미지의 <c>assets\avatars</c> 기준 상대 경로. 범위 밖이면 빈 문자열.</summary>
+    class function DilemmaImageOf(const AIndex: Integer): string; static;
   end;
 
 implementation
@@ -93,6 +95,7 @@ type
     ImageCheer: string;
     ImageSad: string;
     ImageAngry: string;
+    ImageDilemma: string;
   end;
 
 var
@@ -226,6 +229,7 @@ begin
           LEntry.ImageCheer := LImagesObj.GetValue<string>('cheer', '');
           LEntry.ImageSad := LImagesObj.GetValue<string>('sad', '');
           LEntry.ImageAngry := LImagesObj.GetValue<string>('angry', '');
+          LEntry.ImageDilemma := LImagesObj.GetValue<string>('dilemma', '');
         end;
 
         if (LIdx >= 0) and (LIdx < Length(GEntries)) then
@@ -442,6 +446,19 @@ begin
   if (AIndex >= 0) and (AIndex < Length(GEntries)) then
   begin
     Result := GEntries[AIndex].ImageAngry;
+  end
+  else
+  begin
+    Result := '';
+  end;
+end;
+
+class function TGostopCharacters.DilemmaImageOf(const AIndex: Integer): string;
+begin
+  EnsureLoaded;
+  if (AIndex >= 0) and (AIndex < Length(GEntries)) then
+  begin
+    Result := GEntries[AIndex].ImageDilemma;
   end
   else
   begin

@@ -41,7 +41,7 @@ uses
 constructor TProgramInfoDialog.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  SetupDialog('프로그램 정보', 480, 360);
+  SetupDialog('프로그램 정보', 480, 376);
 end;
 
 procedure TProgramInfoDialog.BuildButtons;
@@ -55,7 +55,7 @@ end;
 
 procedure TProgramInfoDialog.DrawContent(const ACanvas: TCanvas; const APanel: TRectF);
 begin
-  var LY := APanel.Top + 66;
+  var LY := APanel.Top + 76;
 
   ACanvas.DrawLabel(RectF(APanel.Left, LY, APanel.Right, LY + 28), '루미고스톱 v1.0.3', TAlphaColors.Gold, 18);
   LY := LY + 40;

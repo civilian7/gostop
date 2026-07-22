@@ -35,6 +35,7 @@ type
     RefillCount: Integer;    // 리필 횟수(내가 오링되어 시드머니를 재지급받은 누적 횟수, 매치 리셋과 무관하게 영구 유지)
     Wins: Integer;           // 총 승리 판 수(내가 이긴 판 누적 — 상단 바 전적·승률 표시용, 영구 유지)
     Losses: Integer;         // 총 패배 판 수(내가 진 판 누적, 영구 유지. 나가리는 승·패 어디에도 세지 않음)
+    GwangSaleCount: Integer; // 광 판매 횟수(4인에서 내가 광을 판 누적, 영구 유지)
 
     /// <summary>총 전적 표기 문자열(예: '42승 30패'). 판이 없으면 '0승 0패'.</summary>
     function RecordText: string;
@@ -79,6 +80,7 @@ begin
   RefillCount := 0;
   Wins := 0;
   Losses := 0;
+  GwangSaleCount := 0;
 end;
 
 function TGameConfig.RecordText: string;
@@ -131,6 +133,11 @@ begin
   if Losses < 0 then
   begin
     Losses := 0;
+  end;
+
+  if GwangSaleCount < 0 then
+  begin
+    GwangSaleCount := 0;
   end;
 end;
 
@@ -203,6 +210,7 @@ begin
   RefillCount := AIni.ReadInteger('Player', 'RefillCount', RefillCount);
   Wins := AIni.ReadInteger('Player', 'Wins', Wins);
   Losses := AIni.ReadInteger('Player', 'Losses', Losses);
+  GwangSaleCount := AIni.ReadInteger('Player', 'GwangSaleCount', GwangSaleCount);
 end;
 
 procedure TGameConfig.SaveTo(const AIni: TIniFile);
@@ -214,6 +222,7 @@ begin
   AIni.WriteInteger('Player', 'RefillCount', RefillCount);
   AIni.WriteInteger('Player', 'Wins', Wins);
   AIni.WriteInteger('Player', 'Losses', Losses);
+  AIni.WriteInteger('Player', 'GwangSaleCount', GwangSaleCount);
 end;
 {$ENDREGION}
 

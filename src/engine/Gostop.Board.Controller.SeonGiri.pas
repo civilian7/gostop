@@ -116,6 +116,7 @@ type
     FCard: array [TSeatPos] of THwatuCard;       // 각 물리 위치가 뒤집은 카드
     FHasCard: array [TSeatPos] of Boolean;       // 이번 라운드 경합자(카드 배정됨)
     FRevealed: array [TSeatPos] of Boolean;      // 앞면 공개됨
+    FNotice: string;                             // 동점 처리 안내(종류 우선/재추첨) — 패널에 표시
 
     FOnFinish: TProc<TSeatPos>;
     procedure CheckRoundComplete;
@@ -150,6 +151,8 @@ type
     property HasCard[const APos: TSeatPos]: Boolean read GetHasCard;
     /// <summary>낮(큰 월=선) 여부.</summary>
     property IsDay: Boolean read FIsDay;
+    /// <summary>동점 처리 안내(같은 월일 때 종류 우선으로 가림 / 완전 동점이라 재추첨). 없으면 ''.</summary>
+    property Notice: string read FNotice;
     /// <summary>이 자리 카드가 공개됐는가.</summary>
     property Revealed[const APos: TSeatPos]: Boolean read GetRevealed;
     /// <summary>확정된 선 물리위치(Ord), -1=미결정.</summary>
@@ -420,6 +423,7 @@ begin
   // 낮/밤 판정: 시스템 시계(06:00~17:59 = 낮 → 큰 월이 선, 그 외 = 밤 → 작은 월이 선)
   FIsDay := (HourOf(Now) >= 6) and (HourOf(Now) < 18);
   FWinner := -1;
+  FNotice := '';
 
   for var LP := spTop to spRight do
   begin
@@ -507,6 +511,7 @@ begin
     FHost.SetStatus('밤일낮장(밤) — 작은 월이 선. 내 카드를 클릭해 뒤집으세요');
   end;
 
+  FNotice := '';   // 새 라운드 — 이전 동점 안내 지움
   FStep := seReveal;
   FTicks := 0;
   FHumanTimeoutTicks := 0;
@@ -545,53 +550,146 @@ begin
 end;
 
 procedure TSeonPick.Evaluate;
+
+  // 카드 우선순위 값(높을수록 선 우선): 광 > 열끗 > 띠 > 쌍피 > 피.
+  // 피끼리는 피 값으로 더 가린다(똥쌍피=2 > 똥피=1 등).
+  function CardRank(const ACard: THwatuCard): Integer;
+  begin
+    case ACard.Kind of
+      hkBright:
+        begin
+          Result := 400;   // 광
+        end;
+      hkAnimal:
+        begin
+          Result := 300;   // 열끗
+        end;
+      hkRibbon:
+        begin
+          Result := 200;   // 띠
+        end;
+    else
+      begin
+        Result := 100 + ACard.JunkValue;   // 피: 3피(103)>쌍피(102)>피(101)
+      end;
+    end;
+  end;
+
+  // 안내용 종류 라벨(광/열끗/띠/쌍피/피).
+  function RankLabel(const ACard: THwatuCard): string;
+  begin
+    case ACard.Kind of
+      hkBright:
+        begin
+          Result := '광';
+        end;
+      hkAnimal:
+        begin
+          Result := '열끗';
+        end;
+      hkRibbon:
+        begin
+          Result := '띠';
+        end;
+    else
+      begin
+        if ACard.JunkValue >= 3 then
+        begin
+          Result := '3피';
+        end
+        else
+        if ACard.JunkValue = 2 then
+        begin
+          Result := '쌍피';
+        end
+        else
+        begin
+          Result := '피';
+        end;
+      end;
+    end;
+  end;
+
 begin
-  // 경합자 중 낮=최대 월 / 밤=최소 월을 찾는다
-  var LBest := -1;
+  // 1차: 경합자 중 낮=최대 월 / 밤=최소 월을 찾는다
+  var LBestMonth := -1;
   for var LP := spTop to spRight do
   begin
     if FHasCard[LP] then
     begin
       var LM := FCard[LP].Month;
-      if LBest < 0 then
+      if LBestMonth < 0 then
       begin
-        LBest := LM;
+        LBestMonth := LM;
       end
       else
-      if FIsDay and (LM > LBest) then
+      if FIsDay and (LM > LBestMonth) then
       begin
-        LBest := LM;
+        LBestMonth := LM;
       end
       else
-      if (not FIsDay) and (LM < LBest) then
+      if (not FIsDay) and (LM < LBestMonth) then
       begin
-        LBest := LM;
+        LBestMonth := LM;
       end;
     end;
   end;
 
+  var LMonthTied := TList<TSeatPos>.Create;
   var LWinners := TList<TSeatPos>.Create;
   try
     for var LP := spTop to spRight do
     begin
-      if FHasCard[LP] and (FCard[LP].Month = LBest) then
+      if FHasCard[LP] and (FCard[LP].Month = LBestMonth) then
       begin
-        LWinners.Add(LP);
+        LMonthTied.Add(LP);
+      end;
+    end;
+
+    // 2차: 같은 월이 여럿이면 카드 종류(광>열끗>띠>쌍피>피)로 가린다
+    if LMonthTied.Count = 1 then
+    begin
+      LWinners.Add(LMonthTied[0]);
+    end
+    else
+    begin
+      var LBestRank := -1;
+      for var LW in LMonthTied do
+      begin
+        var LR := CardRank(FCard[LW]);
+        if LR > LBestRank then
+        begin
+          LBestRank := LR;
+        end;
+      end;
+
+      for var LW in LMonthTied do
+      begin
+        if CardRank(FCard[LW]) = LBestRank then
+        begin
+          LWinners.Add(LW);
+        end;
       end;
     end;
 
     if LWinners.Count = 1 then
     begin
       FWinner := Ord(LWinners[0]);
-      FHost.SetStatus(Format('%s 선(先)!', [FHost.SeatDisplayName(LWinners[0])]));
+      if LMonthTied.Count > 1 then
+      begin
+        // 같은 월 동점을 종류 우선으로 가린 경우 — 왜 이 사람이 선인지 안내
+        FNotice := Format('%d월 동점 → 종류 우선(광>열끗>띠>피)으로 %s(%s) 선(先)',
+          [LBestMonth, FHost.SeatDisplayName(LWinners[0]), RankLabel(FCard[LWinners[0]])]);
+      end;
 
+      FHost.SetStatus(Format('%s 선(先)!', [FHost.SeatDisplayName(LWinners[0])]));
       FHost.PlaySound('sfx_go');
       FStep := seDecide;
       FTicks := 0;
     end
     else
     begin
-      // 동점 → 동점자만 재경합(나머지는 이번 매치 선 후보에서 제외)
+      // 같은 월·같은 끗수 → 진짜 동점. 동점자만 재경합(나머지는 이번 선 후보에서 제외).
       for var LP := spTop to spRight do
       begin
         FHasCard[LP] := False;
@@ -602,13 +700,15 @@ begin
         FHasCard[LW] := True;
       end;
 
-      FHost.SetStatus('동점! 재경합합니다');
-
+      FNotice := Format('%d월 %s 진짜 동점! 같은 월·같은 끗수라 동점자끼리 다시 뽑습니다',
+        [LBestMonth, RankLabel(FCard[LWinners[0]])]);
+      FHost.SetStatus('진짜 동점! 재경합합니다');
       FStep := seTie;
       FTicks := 0;
     end;
   finally
     LWinners.Free;
+    LMonthTied.Free;
   end;
 
   FHost.RequestRepaint;
@@ -665,14 +765,14 @@ begin
       end;
     seDecide:
       begin
-        if FTicks >= 3 then   // ~1.8초 표시 후 진행
+        if FTicks >= 4 then   // ~2.4초 표시 후 진행(종류 우선 안내가 있으면 읽을 시간 확보)
         begin
           Finish;
         end;
       end;
     seTie:
       begin
-        if FTicks >= 2 then   // ~1.2초 후 재경합
+        if FTicks >= 4 then   // ~2.4초 후 재경합(진짜 동점 안내를 읽을 시간 확보)
         begin
           DealRound;
         end;

@@ -60,6 +60,7 @@ uses
   FMX.Types,
   Gostop.Draw.Canvas,
   Gostop.Draw.Fonts,
+  Gostop.Board.Dialog.Frame,
   Gostop.Board.Render.Widgets;
 {$ENDREGION}
 
@@ -76,7 +77,7 @@ const
 {$REGION 'TMatchSetupDialog'}
 function TMatchSetupDialog.PanelHeight: Single;
 begin
-  Result := 48 + FModel.Count * ROW_H + 12 + BTN_H + ROW_GAP2 + BTN_H + 22;
+  Result := DIALOG_TITLE_H + FModel.Count * ROW_H + 22 + BTN_H + ROW_GAP2 + BTN_H + 22;
 end;
 
 procedure TMatchSetupDialog.Present(const AModel: TMatchSetupModel);
@@ -132,7 +133,7 @@ begin
   // 좌석 행(릴 아바타 + 이름). 휴먼 행은 금테 강조. 좌석 선택은 없음(표시 전용).
   for var R := 0 to FModel.Count - 1 do
   begin
-    var LY := APanel.Top + 50 + R * ROW_H;
+    var LY := APanel.Top + DIALOG_TITLE_H + R * ROW_H;
     var LRow := RectF(APanel.Left + PAD, LY, APanel.Right - PAD, LY + ROW_H - ROW_GAP);
     var LInfo := FModel.RowInfo(R);
 
@@ -173,7 +174,7 @@ begin
   end;
 
   // 버튼 2행: [다시 돌리기][관전 모드] / [시작][취소]. 관전 버튼은 상태에 따라 캡션·색이 바뀐다.
-  var LBY := APanel.Top + 50 + FModel.Count * ROW_H + 12;
+  var LBY := APanel.Top + DIALOG_TITLE_H + FModel.Count * ROW_H + 22;
   FBtnSpin.Rect := RectF(LCx - BTN_W - BTN_GAP / 2, LBY, LCx - BTN_GAP / 2, LBY + BTN_H);
   FBtnWatch.Rect := RectF(LCx + BTN_GAP / 2, LBY, LCx + BTN_GAP / 2 + BTN_W, LBY + BTN_H);
 

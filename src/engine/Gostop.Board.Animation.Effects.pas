@@ -284,8 +284,9 @@ end;
 procedure TSitOutFoldAnimation.DrawCards;
 begin
   var CS := FHost.CardSize;
-  var LC := FHost.CenterRegion;
-  var LTo := PointF(LC.Right - 40, (LC.Top + LC.Bottom) / 2);   // 뒷패 위치(StartTurnAnimation과 동일 기준)
+  // 뒷패는 공동영역 오른쪽·세로 중앙에 고정 — 그 뒷패 자리로 카드가 빨려들어간다(DrawCenter와 동일 기준)
+  var LC := FHost.CommonAreaRect;
+  var LTo := PointF(LC.Right - 12 - CS.Width / 2, (LC.Top + LC.Bottom) / 2);
 
   for var I := 0 to High(FFrom) do
   begin

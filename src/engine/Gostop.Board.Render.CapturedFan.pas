@@ -46,7 +46,7 @@ type
     /// <summary>자리별 획득 부채의 배치 파라미터. 그리기와 좌표 질의가 반드시 같은 값을 쓰도록 여기서만
     /// 계산한다. 좌석 기하는 TBoardLayout(보드 폭·높이 필요)에 위임.</summary>
     class function  Spec(const APos: TSeatPos; const AIsHuman: Boolean; const ACardSize: TSizeF;
-      const ABoardW, ABoardH: Single): TCapturedFanSpec; static;
+      const ABoardW, ABoardH: Single; const ATopInset: Single = 0): TCapturedFanSpec; static;
     /// <summary>획득 패를 광→열끗→띠→피 순으로 정렬한 인덱스 시퀀스(연속 부채용).</summary>
     class function  Sequence(const APile: TList<THwatuCard>; const AGukjinAsPi: Boolean = False): TArray<Integer>; static;
     /// <summary>가로 부채의 배치만 계산(그리기 없음). Result[K]=ASeq[K] 카드의 왼쪽 X.</summary>
@@ -173,13 +173,13 @@ begin
 end;
 
 class function TCapturedFanRender.Spec(const APos: TSeatPos; const AIsHuman: Boolean; const ACardSize: TSizeF;
-  const ABoardW, ABoardH: Single): TCapturedFanSpec;
+  const ABoardW, ABoardH: Single; const ATopInset: Single): TCapturedFanSpec;
 begin
   Result := Default(TCapturedFanSpec);
 
   var CS := ACardSize;
-  var LRegion := TBoardLayout.SeatRegion(ABoardW, ABoardH, APos);
-  var LPanel := TBoardLayout.PlayerPanelRect(ABoardW, ABoardH, APos);
+  var LRegion := TBoardLayout.SeatRegion(ABoardW, ABoardH, APos, ATopInset);
+  var LPanel := TBoardLayout.PlayerPanelRect(ABoardW, ABoardH, APos, ATopInset);
 
   if AIsHuman then
   begin

@@ -33,6 +33,13 @@ type
     Nickname: string;        // 내 닉네임
     KillCount: Integer;      // 오링 카운트(내가 상대를 파산시킨 누적 횟수, 매치 리셋과 무관하게 영구 유지)
     RefillCount: Integer;    // 리필 횟수(내가 오링되어 시드머니를 재지급받은 누적 횟수, 매치 리셋과 무관하게 영구 유지)
+    Wins: Integer;           // 총 승리 판 수(내가 이긴 판 누적 — 상단 바 전적·승률 표시용, 영구 유지)
+    Losses: Integer;         // 총 패배 판 수(내가 진 판 누적, 영구 유지. 나가리는 승·패 어디에도 세지 않음)
+
+    /// <summary>총 전적 표기 문자열(예: '42승 30패'). 판이 없으면 '0승 0패'.</summary>
+    function RecordText: string;
+    /// <summary>승률(%). 판(승+패)이 없으면 0.</summary>
+    function WinRate: Integer;
 
     /// <summary>기본값으로 초기화합니다.</summary>
     procedure Reset;
@@ -70,6 +77,24 @@ begin
   Nickname := '나';
   KillCount := 0;
   RefillCount := 0;
+  Wins := 0;
+  Losses := 0;
+end;
+
+function TGameConfig.RecordText: string;
+begin
+  Result := Format('%d승 %d패', [Max(Wins, 0), Max(Losses, 0)]);
+end;
+
+function TGameConfig.WinRate: Integer;
+begin
+  var LTotal := Max(Wins, 0) + Max(Losses, 0);
+  if LTotal = 0 then
+  begin
+    Exit(0);
+  end;
+
+  Result := Round(Max(Wins, 0) * 100 / LTotal);
 end;
 
 procedure TGameConfig.Validate;
@@ -96,6 +121,16 @@ begin
   if RefillCount < 0 then
   begin
     RefillCount := 0;
+  end;
+
+  if Wins < 0 then
+  begin
+    Wins := 0;
+  end;
+
+  if Losses < 0 then
+  begin
+    Losses := 0;
   end;
 end;
 
@@ -166,6 +201,8 @@ begin
   Nickname := AIni.ReadString('Player', 'Nickname', Nickname);
   KillCount := AIni.ReadInteger('Player', 'KillCount', KillCount);
   RefillCount := AIni.ReadInteger('Player', 'RefillCount', RefillCount);
+  Wins := AIni.ReadInteger('Player', 'Wins', Wins);
+  Losses := AIni.ReadInteger('Player', 'Losses', Losses);
 end;
 
 procedure TGameConfig.SaveTo(const AIni: TIniFile);
@@ -175,6 +212,8 @@ begin
   AIni.WriteString('Player', 'Nickname', Nickname);
   AIni.WriteInteger('Player', 'KillCount', KillCount);
   AIni.WriteInteger('Player', 'RefillCount', RefillCount);
+  AIni.WriteInteger('Player', 'Wins', Wins);
+  AIni.WriteInteger('Player', 'Losses', Losses);
 end;
 {$ENDREGION}
 

@@ -46,51 +46,73 @@ uses
 {$ENDREGION}
 
 {$REGION 'TWidgetRender'}
+// 융기(3D) 버튼: 세로 그라디언트 + 아래 융기 그림자 + 상단 이너 하이라이트 + 눌림(내려앉음).
+// 목업 타이틀 버튼 스타일 — 타이틀·모든 다이얼로그가 공용한다.
 class function TWidgetRender.StdButton(const ACanvas: TCanvas; const ARect: TRectF; const ACaption: string;
   const AKind: TDlgBtnKind; const AEnabled: Boolean; const AFontSize: Single;
   const AHover, APressed: Boolean): TRectF;
+const
+  RADIUS = 11.0;
+  RAISE_H = 4.0;   // 융기 그림자 높이(눌리지 않았을 때)
 begin
   Result := ARect;
 
   if not AEnabled then
   begin
-    ACanvas.FillRound(ARect, 9, TPalette.BtnDisabledFill);
-    ACanvas.StrokeRound(ARect, 9, TPalette.BorderFaint, 1);
+    ACanvas.FillRound(ARect, RADIUS, TPalette.BtnDisabledFill);
+    ACanvas.StrokeRound(ARect, RADIUS, TPalette.BorderFaint, 1);
     ACanvas.DrawLabel(ARect, ACaption, TPalette.BtnDisabledText, AFontSize);
     Exit;
   end;
 
-  var LColor: TAlphaColor := TPalette.BtnNeutral;   // dbkNeutral
+  // 종류별 그라디언트 상/하 색
+  var LTop: TAlphaColor := TPalette.BtnNeutralTop;
+  var LBottom: TAlphaColor := TPalette.BtnNeutralBottom;
   case AKind of
     dbkPrimary:
       begin
-        LColor := TPalette.BtnPrimary;
+        LTop := TPalette.BtnPrimaryTop;
+        LBottom := TPalette.BtnPrimaryBottom;
       end;
     dbkDanger:
       begin
-        LColor := TPalette.BtnDanger;
+        LTop := TPalette.BtnDangerTop;
+        LBottom := TPalette.BtnDangerBottom;
       end;
     dbkAccent:
       begin
-        LColor := TPalette.GoldDeep;
+        LTop := TPalette.BtnAccentTop;
+        LBottom := TPalette.BtnAccentBottom;
       end;
   end;
 
-  var LFillR := ARect;
-  if APressed then
-  begin
-    LColor := AdjustColor(LColor, -30);
-    LFillR := RectF(ARect.Left + 2, ARect.Top + 2, ARect.Right - 1, ARect.Bottom - 1);   // 눌림: 살짝 안쪽으로
-  end
-  else
   if AHover then
   begin
-    LColor := AdjustColor(LColor, 24);
+    LTop := AdjustColor(LTop, 18);
+    LBottom := AdjustColor(LBottom, 18);
   end;
 
-  ACanvas.FillRound(LFillR, 9, LColor);
-  ACanvas.StrokeRound(LFillR, 9, TPalette.BorderSoft, 1);
-  ACanvas.DrawLabel(LFillR, ACaption, TAlphaColors.White, AFontSize);
+  // 눌리면 융기 그림자를 없애고 버튼면을 그림자 높이만큼 아래로 내려 '내려앉는' 느낌
+  var LDrop: Single := 0;
+  if APressed then
+  begin
+    LDrop := RAISE_H;
+    LTop := AdjustColor(LTop, -14);
+    LBottom := AdjustColor(LBottom, -14);
+  end
+  else
+  begin
+    // 융기 그림자: 버튼면 아래에 살짝 튀어나온 어두운 바닥
+    ACanvas.FillRound(RectF(ARect.Left, ARect.Top + RAISE_H, ARect.Right, ARect.Bottom), RADIUS, TPalette.BtnRaiseShadow);
+  end;
+
+  var LFace := RectF(ARect.Left, ARect.Top + LDrop, ARect.Right, ARect.Bottom - RAISE_H + LDrop);
+  ACanvas.FillRoundGradient(LFace, RADIUS, LTop, LBottom);
+  // 상단 이너 하이라이트(살짝 볼록해 보이게) + 은은한 테두리
+  ACanvas.StrokeRound(RectF(LFace.Left + 1, LFace.Top + 1, LFace.Right - 1, LFace.Top + LFace.Height * 0.5),
+    RADIUS - 1, TPalette.BtnTopHighlight, 1);
+  ACanvas.StrokeRound(LFace, RADIUS, TPalette.BorderSoft, 1);
+  ACanvas.DrawLabel(LFace, ACaption, TPalette.BtnCaption, AFontSize);
 end;
 
 class procedure TWidgetRender.CfgValueButton(const ACanvas: TCanvas; const ARect: TRectF; const AText: string;

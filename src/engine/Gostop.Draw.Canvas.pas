@@ -20,6 +20,8 @@ type
   public
     /// <summary>단색으로 채운 둥근 사각형(4모서리 동일 반경).</summary>
     procedure FillRound(const R: TRectF; const ARadius: Single; const AColor: TAlphaColor);
+    /// <summary>세로 그라디언트(위=밝게, 아래=어둡게)로 채운 둥근 사각형. 융기(3D) 버튼 느낌.</summary>
+    procedure FillRoundGradient(const R: TRectF; const ARadius: Single; const ATop, ABottom: TAlphaColor);
     /// <summary>단색 테두리 둥근 사각형(4모서리 동일 반경).</summary>
     procedure StrokeRound(const R: TRectF; const ARadius: Single; const AColor: TAlphaColor; const AThickness: Single = 1);
     /// <summary>단색으로 채운 타원/원.</summary>
@@ -28,6 +30,9 @@ type
     procedure StrokeCircle(const R: TRectF; const AColor: TAlphaColor; const AThickness: Single = 1);
     /// <summary>사각형 안에 게임 전역 글꼴로 가운데 정렬 텍스트를 그린다(색·크기·굵기 지정).</summary>
     procedure DrawLabel(const R: TRectF; const AText: string; const AColor: TAlphaColor;
+      const ASize: Single; const ABold: Boolean = False);
+    /// <summary>사각형 안에 왼쪽 정렬(세로 가운데) 텍스트를 그린다.</summary>
+    procedure DrawLabelLeft(const R: TRectF; const AText: string; const AColor: TAlphaColor;
       const ASize: Single; const ABold: Boolean = False);
   end;
 
@@ -62,6 +67,18 @@ begin
   Self.FillRect(R, ARadius, ARadius, ALL_CORNERS, 1);
 end;
 
+procedure TGostopCanvasHelper.FillRoundGradient(const R: TRectF; const ARadius: Single; const ATop, ABottom: TAlphaColor);
+begin
+  Self.Fill.Kind := TBrushKind.Gradient;
+  Self.Fill.Gradient.Style := TGradientStyle.Linear;
+  Self.Fill.Gradient.StartPosition.Point := PointF(0.5, 0);
+  Self.Fill.Gradient.StopPosition.Point := PointF(0.5, 1);
+  Self.Fill.Gradient.Color := ATop;
+  Self.Fill.Gradient.Color1 := ABottom;
+  Self.FillRect(R, ARadius, ARadius, ALL_CORNERS, 1);
+  Self.Fill.Kind := TBrushKind.Solid;   // 이후 그리기에 영향 없게 복원
+end;
+
 procedure TGostopCanvasHelper.StrokeRound(const R: TRectF; const ARadius: Single; const AColor: TAlphaColor; const AThickness: Single);
 begin
   Self.Stroke.Kind := TBrushKind.Solid;
@@ -92,6 +109,15 @@ begin
   Self.Fill.Color := AColor;
   TGostopFonts.Apply(Self, ASize, ABold);
   Self.FillText(R, AText, False, 1, [], TTextAlign.Center, TTextAlign.Center);
+end;
+
+procedure TGostopCanvasHelper.DrawLabelLeft(const R: TRectF; const AText: string; const AColor: TAlphaColor;
+  const ASize: Single; const ABold: Boolean);
+begin
+  Self.Fill.Kind := TBrushKind.Solid;
+  Self.Fill.Color := AColor;
+  TGostopFonts.Apply(Self, ASize, ABold);
+  Self.FillText(R, AText, False, 1, [], TTextAlign.Leading, TTextAlign.Center);
 end;
 {$ENDREGION}
 

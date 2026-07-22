@@ -106,20 +106,19 @@ type
     FPaused: Boolean;
     FAutoPlay: Boolean;   // 이번 판 한정 — 켜져 있으면 내 턴도 AI가 대신 진행
 
-    // 하단 컨트롤 바(게임레벨·일시정지·자동·소리·게임속도) — 항상 고정 표시
+    // 상단 컨트롤 바(로고·프로필·게임레벨·일시정지·자동·소리·게임속도) — 게임 중에만 표시
     FGameSpeed: Single;        // 애니·AI 대기 속도 배율(0.5~2.0)
     FVolDragging: Boolean;     // 볼륨 노브 드래그 중
     FSpdDragging: Boolean;     // 속도 노브 드래그 중
     FMuteRect: TRectF;
     FVolTrackRect: TRectF;
     FSpeedRect: TRectF;        // 속도 슬라이더 히트 영역
-    FBtnPauseBar: TRectF;      // 하단 컨트롤 바의 일시정지/재개 버튼
-    FBtnAutoBar: TRectF;       // 하단 컨트롤 바의 자동(이번 판 AI 대신) 버튼
+    FSpeedResetRect: TRectF;   // 속도 1.0× 복귀 버튼
+    FBtnPauseBar: TRectF;      // 상단 컨트롤 바의 일시정지/재개 버튼
+    FBtnAutoBar: TRectF;       // 상단 컨트롤 바의 자동(이번 판 AI 대신) 버튼
     FBtnMenuNew: TRectF;        // 타이틀 '새게임' 버튼
     FBtnMenuExit: TRectF;
     FBtnMenuContinue: TRectF;  // 타이틀 '이어서 하기' 버튼(저장 파일 없으면 비활성 표시)
-    FBtnMenuManual: TRectF;    // 타이틀 '사용설명서' 버튼(help\ 문서를 브라우저로 열기)
-    FBtnMenuRules: TRectF;     // 타이틀 '고스톱룰' 버튼(help\ 문서를 브라우저로 열기)
     FBtnMenuInfo: TRectF;      // 타이틀 '프로그램정보' 버튼
     FCreditRect: TRectF;       // 우하단 제작자 크레딧(클릭=GitHub)
     FOnExitRequest: TNotifyEvent;
@@ -385,9 +384,10 @@ type
     procedure SetHumanAvatar(const AIndex: Integer);
     procedure DrawAvatarPicker;
     procedure DrawControlBar;
+    function  ShowControlBar: Boolean;
+    function  BarInset: Single;
     procedure PaintGame;
     procedure DrawTitleMenu;
-    procedure OpenHelpDoc(const AFileName: string);
     procedure ShowSettingsDialog;
     // 선택형 아바타 카드 렌더는 Gostop.Board.Render.Card(TSelectCardRender)로 분리됨
     function  CfgScore: TScoreOptions;
@@ -1252,7 +1252,7 @@ end;
 // 뒷패 위치 — 중앙 영역 우측(라이브 보드의 뒷패 위치와 이어지는 느낌)
 function TGostopBoard.DealDeckPoint: TPointF;
 begin
-  Result := TBoardLayout.DealDeckPoint(Width, Height);
+  Result := TBoardLayout.DealDeckPoint(Width, Height, BarInset);
 end;
 
 procedure TGostopBoard.BeginDealAnimation(const AFloor: TArray<THwatuCard>; const ACounts: TArray<Integer>; const AOnDone: TProc);
@@ -2256,6 +2256,33 @@ begin
         Inc(FLedger.Losses[TSeatPos(LSeat)]);
       end;
     end;
+
+    // 내 총 전적(영구 누적) — 사람이 이번 판에 실제로 참가했을 때만 승/패 1 증가(나가리·관전·빠진 판 제외)
+    if not FSpectator then
+    begin
+      var LHumanPlayed := False;
+      for var LSeat in LOut.ParticipantSeats do
+      begin
+        if LSeat = Ord(spBottom) then
+        begin
+          LHumanPlayed := True;
+        end;
+      end;
+
+      if LHumanPlayed then
+      begin
+        if LOut.WinnerSeat = Ord(spBottom) then
+        begin
+          Inc(FConfig.Wins);
+        end
+        else
+        begin
+          Inc(FConfig.Losses);
+        end;
+
+        SaveSettings;
+      end;
+    end;
   end;
 
   FResultRows := LOut.ResultRows;
@@ -2585,7 +2612,7 @@ end;
 // 반드시 같은 값을 쓰도록 유닛 한 곳에서만 계산한다.
 function TGostopBoard.CapturedFanSpec(const APos: TSeatPos; const AIsHuman: Boolean): TCapturedFanSpec;
 begin
-  Result := TCapturedFanRender.Spec(APos, AIsHuman, CardSize, Width, Height);
+  Result := TCapturedFanRender.Spec(APos, AIsHuman, CardSize, Width, Height, BarInset);
 end;
 
 procedure TGostopBoard.DrawCapturedFan(const APile: TList<THwatuCard>; const AX, ARight, AY, AScale: Single;
@@ -2705,14 +2732,28 @@ begin
 end;
 {$ENDREGION}
 
+// 게임판 상단 예약분 — 컨트롤 바가 보이는 게임 중엔 바 높이만큼, 아니면 0.
+// 판 전체(좌석·중앙·패널·획득패)를 이 값만큼 아래로 눌러 상단 바와 겹치지 않게 한다.
+function TGostopBoard.BarInset: Single;
+begin
+  if ShowControlBar then
+  begin
+    Result := TControlBarRender.BarHeight;
+  end
+  else
+  begin
+    Result := 0;
+  end;
+end;
+
 function TGostopBoard.SeatRegion(const APos: TSeatPos): TRectF;
 begin
-  Result := TBoardLayout.SeatRegion(Width, Height, APos);
+  Result := TBoardLayout.SeatRegion(Width, Height, APos, BarInset);
 end;
 
 function TGostopBoard.CenterRegion: TRectF;
 begin
-  Result := TBoardLayout.CenterRegion(Width, Height);
+  Result := TBoardLayout.CenterRegion(Width, Height, BarInset);
 
   // 흔들기 연출 중이면 중앙 영역을 통째로 좌우로 민다. 바닥 레이아웃·뒷패·날아가는 패의
   // 목적지·마우스 hit-test가 모두 이 영역을 기준으로 계산되므로 서로 어긋날 일이 없다.
@@ -2872,13 +2913,13 @@ end;
 // P1(위)=우상, 나(아래)=좌상, P2(좌)=좌상, P4(우)=좌하
 function TGostopBoard.PlayerPanelRect(const APos: TSeatPos): TRectF;
 begin
-  Result := TBoardLayout.PlayerPanelRect(Width, Height, APos);
+  Result := TBoardLayout.PlayerPanelRect(Width, Height, APos, BarInset);
 end;
 
 // 자리에서 카드가 놓일 공간(정보 패널 제외 영역)
 function TGostopBoard.SeatCardArea(const APos: TSeatPos): TRectF;
 begin
-  Result := TBoardLayout.SeatCardArea(Width, Height, APos);
+  Result := TBoardLayout.SeatCardArea(Width, Height, APos, BarInset);
 end;
 
 // 자리별 아바타 4종을 절차 생성(원형 배경 + 얼굴 + 자리별 개성: 머리/안경/미소/수염)
@@ -3065,7 +3106,6 @@ begin
   var LAudio := TGostopAudio.Instance;
   var LModel := Default(TControlBarModel);
   LModel.Width := Width;
-  LModel.Height := Height;
   LModel.Spectator := FSpectator;
   LModel.LevelText := LLevelText;
   LModel.Paused := FPaused;
@@ -3075,16 +3115,25 @@ begin
   LModel.Muted := LAudio.Muted;
   LModel.Volume := LAudio.Volume;
   LModel.MousePos := FMousePos;
+  // 내 프로필: 아바타 + 총전적·승률(관전이면 아바타 없음)
+  if not FSpectator then
+  begin
+    LModel.AvatarBmp := NormalAvatarBitmap(FSeatAvatar[spBottom]);
+  end;
+  LModel.Wins := FConfig.Wins;
+  LModel.Losses := FConfig.Losses;
+  LModel.WinRate := FConfig.WinRate;
   // 호버 판정용 입력 가능 상태(IsHot 과 동일 조건 — 애니 중이면 호버 끔)
   LModel.InputEnabled := (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing);
 
   var LHit := TControlBarRender.Draw(Canvas, LModel);
-  FCreditRect := LHit.Credit;
+  FCreditRect := LHit.Logo;   // 로고가 GitHub 링크를 겸한다
   FBtnPauseBar := LHit.Pause;
   FBtnAutoBar := LHit.Auto;
   FMuteRect := LHit.Mute;
   FVolTrackRect := LHit.VolTrack;
   FSpeedRect := LHit.Speed;
+  FSpeedResetRect := LHit.SpeedReset;
 end;
 
 // 속도 슬라이더 트랙 X좌표 → 배속(0.5~2.0, 0.1 단위) 적용
@@ -3627,24 +3676,7 @@ begin
     False, 1, [], TTextAlign.Center, TTextAlign.Center);
   DrawLabel(RectF(0, Height * 0.40 + 74, Width, Height * 0.40 + 100), '- 둘 부터 넷 까지. 정통 고스톱 -', $FFD8E0D0, 15);
 
-  var LStatParts: TArray<string> := nil;
-  if FConfig.KillCount > 0 then
-  begin
-    LStatParts := LStatParts + [Format('상대 오링 %d회', [FConfig.KillCount])];
-  end;
-
-  if FConfig.RefillCount > 0 then
-  begin
-    LStatParts := LStatParts + [Format('내 리필 %d회', [FConfig.RefillCount])];
-  end;
-
-  if Length(LStatParts) > 0 then
-  begin
-    DrawLabel(RectF(0, Height * 0.40 + 98, Width, Height * 0.40 + 120),
-      string.Join('   ·   ', LStatParts), $FFFFD54A, 13);
-  end;
-
-  // 메뉴 버튼 2행 3열(전부 같은 크기): 1행=이어하기·새게임·끝내기, 2행=사용설명서·고스톱룰·프로그램정보
+  // 메뉴 버튼: 1행=이어하기·새게임·끝내기, 2행=프로그램정보(가운데)
   var LBW := 170.0;
   var LBH := 56.0;
   var LGap := 24.0;
@@ -3658,10 +3690,7 @@ begin
   FBtnMenuNew := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY, LMidX + LBW * 0.5, LBY + LBH), '새게임', dbkPrimary, True, 19);
   FBtnMenuExit := DrawStdButton(RectF(LMidX + LBW * 0.5 + LGap, LBY, LMidX + LBW * 1.5 + LGap, LBY + LBH), '끝내기', dbkDanger, True, 19);
 
-  FBtnMenuManual := DrawStdButton(RectF(LMidX - LBW * 1.5 - LGap, LBY2, LMidX - LBW * 0.5 - LGap, LBY2 + LBH),
-    '사용설명서', dbkNeutral, True, 16);
-  FBtnMenuRules := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY2, LMidX + LBW * 0.5, LBY2 + LBH), '고스톱룰', dbkNeutral, True, 16);
-  FBtnMenuInfo := DrawStdButton(RectF(LMidX + LBW * 0.5 + LGap, LBY2, LMidX + LBW * 1.5 + LGap, LBY2 + LBH), '프로그램정보', dbkNeutral, True, 16);
+  FBtnMenuInfo := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY2, LMidX + LBW * 0.5, LBY2 + LBH), '프로그램정보', dbkNeutral, True, 16);
 end;
 
 // 타이틀 화면 '프로그램정보' 버튼의 오버레이 다이얼로그: 버전 + 오픈소스 출처 + 저작권
@@ -4416,7 +4445,7 @@ begin
     end;
   end;
 
-  var LBarRects: TArray<TRectF> := [FBtnPauseBar, FBtnAutoBar, FMuteRect, FVolTrackRect, FSpeedRect, FCreditRect];
+  var LBarRects: TArray<TRectF> := [FBtnPauseBar, FBtnAutoBar, FMuteRect, FVolTrackRect, FSpeedRect, FSpeedResetRect, FCreditRect];
   for var LRect in LBarRects do
   begin
     if LRect.Contains(APoint) then
@@ -4677,8 +4706,11 @@ begin
     Canvas.FillRect(LocalRect, 0, 0, [], 1);
   end;
 
-  // 하단 컨트롤 바(볼륨·음소거·속도) — 모든 화면 공통
-  DrawControlBar;
+  // 상단 컨트롤 바 — 게임 진행 중에만(타이틀 화면에선 숨김)
+  if ShowControlBar then
+  begin
+    DrawControlBar;
+  end;
 
   // 기리(딜 전 말번 커팅) 단계
   if FGiriRite.Active then
@@ -4851,8 +4883,19 @@ begin
   if FPaused then
   begin
     TOverlayRender.PauseOverlay(Canvas, LocalRect);
-    DrawControlBar;   // 딤 오버레이 위에 다시 그려 재개 버튼이 가려지지 않게 함
+    if ShowControlBar then
+    begin
+      DrawControlBar;   // 딤 오버레이 위에 다시 그려 재개 버튼이 가려지지 않게 함
+    end;
   end;
+end;
+
+// 게임 진행 중인가(상단 컨트롤 바 표시 여부) — 타이틀·설정 화면(대국 없음)에선 숨긴다.
+// 새게임을 누른 순간부터(선뽑기·기리·딜·플레이·협상 등) 대국 흐름이므로 바를 보인다.
+function TGostopBoard.ShowControlBar: Boolean;
+begin
+  Result := (FGame <> nil) or FSeonPick.Active or FGiriRite.Active
+    or FNegotiating or FDealing or FShuffling or FReplacing;
 end;
 
 // 스페이스바 등 외부 단축키에서 호출 — 일시정지 상태를 켜고 끈다
@@ -5357,48 +5400,62 @@ begin
 
   // 광 판매 발표의 클릭 스킵은 자식 컨트롤(FGwangDlg)이 직접 받으므로 여기서 처리하지 않는다.
 
-  // 우하단 크레딧 → GitHub 저장소 열기
-  if FCreditRect.Contains(LPoint) then
+  // 상단 컨트롤 바 클릭 — 바가 보이는 게임 중에만 처리(타이틀 화면에선 스테일 rect 오작동 방지)
+  if ShowControlBar then
   begin
-    TGostopAudio.Instance.Play('ui_click');
-    ShellExecute(0, 'open', 'https://github.com/civilian7/gostop', nil, nil, SW_SHOWNORMAL);
-    Exit;
-  end;
+    // 로고 → GitHub 저장소 열기
+    if FCreditRect.Contains(LPoint) then
+    begin
+      TGostopAudio.Instance.Play('ui_click');
+      ShellExecute(0, 'open', 'https://github.com/civilian7/gostop', nil, nil, SW_SHOWNORMAL);
+      Exit;
+    end;
 
-  // 하단 컨트롤 바(일시정지/자동/볼륨/음소거/속도) — 어떤 화면·상태에서도 동작
-  if FBtnPauseBar.Contains(LPoint) then
-  begin
-    TogglePause;
-    Exit;
-  end;
+    if FBtnPauseBar.Contains(LPoint) then
+    begin
+      TogglePause;
+      Exit;
+    end;
 
-  if FBtnAutoBar.Contains(LPoint) then
-  begin
-    ToggleAutoPlay;
-    Exit;
-  end;
+    if FBtnAutoBar.Contains(LPoint) then
+    begin
+      ToggleAutoPlay;
+      Exit;
+    end;
 
-  if FMuteRect.Contains(LPoint) then
-  begin
-    TGostopAudio.Instance.Muted := not TGostopAudio.Instance.Muted;
-    TGostopAudio.Instance.Play('ui_click');
-    SaveSettings;
-    Repaint;
-    Exit;
-  end;
+    if FMuteRect.Contains(LPoint) then
+    begin
+      TGostopAudio.Instance.Muted := not TGostopAudio.Instance.Muted;
+      TGostopAudio.Instance.Play('ui_click');
+      SaveSettings;
+      Repaint;
+      Exit;
+    end;
 
-  if FSpeedRect.Contains(LPoint) then
-  begin
-    FSpdDragging := True;
-    SetSpeedFromX(X);
-    Exit;
-  end;
+    // 속도 복귀 버튼 → 표준 속도(1.0×)로 즉시
+    if FSpeedResetRect.Contains(LPoint) then
+    begin
+      FGameSpeed := 1.0;
+      FAiTimer.Interval := Round(650 / FGameSpeed);
+      TGostopAudio.Instance.Play('ui_click');
+      SaveSettings;
+      Repaint;
+      Exit;
+    end;
 
-  if FVolTrackRect.Contains(LPoint) then
-  begin
-    FVolDragging := True;
-    SetVolumeFromX(X);
-    Exit;
+    if FSpeedRect.Contains(LPoint) then
+    begin
+      FSpdDragging := True;
+      SetSpeedFromX(X);
+      Exit;
+    end;
+
+    if FVolTrackRect.Contains(LPoint) then
+    begin
+      FVolDragging := True;
+      SetVolumeFromX(X);
+      Exit;
+    end;
   end;
 
   // 애니메이션 진행 중엔 그 외 입력 무시(턴 애니·딜 애니·오링 좌석 교체 애니)
@@ -5598,18 +5655,6 @@ begin
     FOnExitRequest(Self);
   end
   else
-  if FBtnMenuManual.Contains(LPoint) then
-  begin
-    TGostopAudio.Instance.Play('ui_click');
-    OpenHelpDoc('gostop-manual.html');
-  end
-  else
-  if FBtnMenuRules.Contains(LPoint) then
-  begin
-    TGostopAudio.Instance.Play('ui_click');
-    OpenHelpDoc('gostop-guide.html');
-  end
-  else
   if FBtnMenuInfo.Contains(LPoint) then
   begin
     TGostopAudio.Instance.Play('ui_click');
@@ -5622,20 +5667,6 @@ begin
 
     FInfoDlg.Popup;
   end;
-end;
-
-// help\ 폴더의 문서(사용설명서·고스톱룰)를 exe 기준 상대경로로 찾아 기본 브라우저로 연다
-procedure TGostopBoard.OpenHelpDoc(const AFileName: string);
-begin
-  var LPath := TPath.Combine(TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'help'), AFileName);
-  if not TFile.Exists(LPath) then
-  begin
-    FStatus := Format('문서를 찾을 수 없습니다: help\%s', [AFileName]);
-    Repaint;
-    Exit;
-  end;
-
-  Winapi.ShellAPI.ShellExecute(0, 'open', PChar(LPath), nil, nil, SW_SHOWNORMAL);
 end;
 
 procedure TGostopBoard.MouseDownAvatarPicker(const LPoint: TPointF);

@@ -22,12 +22,25 @@ type
     GoldDeep    = TAlphaColor($FFB8860B);   // 짙은 금(accent 버튼)
     BannerText  = TAlphaColor($FFFFE14A);   // 특수상황 배너 금 텍스트
 
-    // 다이얼로그 버튼
+    // 다이얼로그 버튼(단색 — 레거시 경로·호환용)
     BtnPrimary      = TAlphaColor($FF2E7D32);   // 긍정/확인/선택 녹색
     BtnDanger       = TAlphaColor($FF8E2430);   // 취소/부정 빨강
     BtnNeutral      = TAlphaColor($FF37474F);   // 기본 회청
     BtnDisabledFill = TAlphaColor($60333A33);   // 비활성 채움
     BtnDisabledText = TAlphaColor($806E786E);   // 비활성 텍스트
+
+    // 융기(3D) 버튼 그라디언트 — 위(밝음)/아래(어두움) 쌍. 목업 타이틀 버튼 스타일.
+    BtnPrimaryTop    = TAlphaColor($FF3F7D4E);   // 녹색
+    BtnPrimaryBottom = TAlphaColor($FF2C5C39);
+    BtnDangerTop     = TAlphaColor($FFC0453A);   // 빨강
+    BtnDangerBottom  = TAlphaColor($FF8F3129);
+    BtnAccentTop     = TAlphaColor($FFE0A83A);   // 금색(강조)
+    BtnAccentBottom  = TAlphaColor($FFB9832A);
+    BtnNeutralTop    = TAlphaColor($FF42524A);   // 회청
+    BtnNeutralBottom = TAlphaColor($FF2F3C35);
+    BtnRaiseShadow   = TAlphaColor($59000000);   // 버튼 아래 융기 그림자
+    BtnTopHighlight  = TAlphaColor($2EFFFFFF);   // 상단 이너 하이라이트
+    BtnCaption       = TAlphaColor($FFF4ECD6);   // 버튼 글자(크림 화이트)
 
     // 패널·셸·토글
     PanelDark   = TAlphaColor($FF2F4436);   // 비선택 카드 셸·값 버튼 채움

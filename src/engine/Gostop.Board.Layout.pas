@@ -34,16 +34,18 @@ type
   public
     /// <summary>카드 한 장 크기(높이=보드의 15%, 화투 비율 600:978).</summary>
     class function CardSize(const AHeight: Single): TSizeF; static;
+    // ATopInset: 화면 상단에 예약할 높이(px). 게임 중 상단 컨트롤 바 높이만큼 판 전체를 아래로 눌러
+    // 겹치지 않게 한다. Y 좌표를 [ATopInset, AHeight] 범위로 remap한다(X·카드 크기는 불변). 기본 0.
     /// <summary>좌석 영역(항상 4인 구조 고정: 좌/우 세로 기둥, 상/하/중앙은 기둥 사이).</summary>
-    class function SeatRegion(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF; static;
+    class function SeatRegion(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single = 0): TRectF; static;
     /// <summary>중앙 영역(바닥패·뒷패).</summary>
-    class function CenterRegion(const AWidth, AHeight: Single): TRectF; static;
+    class function CenterRegion(const AWidth, AHeight: Single; const ATopInset: Single = 0): TRectF; static;
     /// <summary>좌석의 정보 패널 rect(크기 고정, 앵커만 자리별로 다름).</summary>
-    class function PlayerPanelRect(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF; static;
+    class function PlayerPanelRect(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single = 0): TRectF; static;
     /// <summary>좌석에서 카드가 놓일 공간(정보 패널 제외 영역).</summary>
-    class function SeatCardArea(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF; static;
+    class function SeatCardArea(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single = 0): TRectF; static;
     /// <summary>딜 애니메이션의 뒷패 위치(중앙 영역 우측).</summary>
-    class function DealDeckPoint(const AWidth, AHeight: Single): TPointF; static;
+    class function DealDeckPoint(const AWidth, AHeight: Single; const ATopInset: Single = 0): TPointF; static;
   end;
 
   /// <summary>대전 설정의 시트 행(0..3) → 물리 위치 매핑(2/3인 모드용).</summary>
@@ -82,40 +84,46 @@ begin
   Result := TSizeF.Create(LH * 600 / 978, LH);
 end;
 
-class function TBoardLayout.SeatRegion(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF;
+class function TBoardLayout.SeatRegion(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single): TRectF;
 begin
+  // 상단 예약분을 뺀 유효 세로 프레임 [ATopInset, AHeight] 안으로 Y 비율을 remap한다
+  var LT := ATopInset;
+  var LH := AHeight - ATopInset;
+
   // 항상 4인 구조로 고정: 좌/우 좌석은 세로 전체, 상/하/중앙은 두 기둥 사이(서로 침범 없음)
   case APos of
     spTop:
       begin
-        Result := RectF(AWidth * 0.21, AHeight * 0.006, AWidth * 0.79, AHeight * 0.245);
+        Result := RectF(AWidth * 0.21, LT + LH * 0.006, AWidth * 0.79, LT + LH * 0.245);
       end;
     spBottom:
       begin
         // 하단 중앙 패널 + 손패 + 획득 2행 공간 확보를 위해 위로 확장
-        Result := RectF(AWidth * 0.21, AHeight * 0.50, AWidth * 0.79, AHeight * 0.955);
+        Result := RectF(AWidth * 0.21, LT + LH * 0.50, AWidth * 0.79, LT + LH * 0.955);
       end;
     spLeft:
       begin
-        Result := RectF(AWidth * 0.004, AHeight * 0.02, AWidth * 0.20, AHeight * 0.955);
+        Result := RectF(AWidth * 0.004, LT + LH * 0.02, AWidth * 0.20, LT + LH * 0.955);
       end;
   else
     begin
-      Result := RectF(AWidth * 0.80, AHeight * 0.02, AWidth * 0.996, AHeight * 0.955);
+      Result := RectF(AWidth * 0.80, LT + LH * 0.02, AWidth * 0.996, LT + LH * 0.955);
     end;
   end;
 end;
 
-class function TBoardLayout.CenterRegion(const AWidth, AHeight: Single): TRectF;
+class function TBoardLayout.CenterRegion(const AWidth, AHeight: Single; const ATopInset: Single): TRectF;
 begin
+  var LT := ATopInset;
+  var LH := AHeight - ATopInset;
   // 상/하 구역 사이 정중앙(바닥패·뒷패). 좌우 기둥 안쪽
-  Result := RectF(AWidth * 0.21, AHeight * 0.255, AWidth * 0.79, AHeight * 0.49);
+  Result := RectF(AWidth * 0.21, LT + LH * 0.255, AWidth * 0.79, LT + LH * 0.49);
 end;
 
-class function TBoardLayout.PlayerPanelRect(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF;
+class function TBoardLayout.PlayerPanelRect(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single): TRectF;
 begin
   // 아바타 카드는 자리 관계없이 전부 세로형(PANEL_W×PANEL_H). 위치만 자리별로 조정
-  var LR := SeatRegion(AWidth, AHeight, APos);
+  var LR := SeatRegion(AWidth, AHeight, APos, ATopInset);
   var LW := Min(Single(PANEL_W), LR.Width - 8);
   var LCx := (LR.Left + LR.Right) / 2;
   case APos of
@@ -142,12 +150,12 @@ begin
   end;
 end;
 
-class function TBoardLayout.SeatCardArea(const AWidth, AHeight: Single; const APos: TSeatPos): TRectF;
+class function TBoardLayout.SeatCardArea(const AWidth, AHeight: Single; const APos: TSeatPos; const ATopInset: Single): TRectF;
 begin
   // 패널이 각 변 중앙으로 이동 → 카드는 패널을 피해 안쪽(중앙 방향) 공간에 배치.
   // 상세 배치는 DrawOpponent/DrawHumanHand가 패널 위치 기준으로 처리하고,
   // 여기서는 사람(하단, 패널 위) 기준 영역만 제공한다.
-  var LR := SeatRegion(AWidth, AHeight, APos);
+  var LR := SeatRegion(AWidth, AHeight, APos, ATopInset);
   case APos of
     spBottom:
       begin
@@ -161,9 +169,9 @@ begin
   end;
 end;
 
-class function TBoardLayout.DealDeckPoint(const AWidth, AHeight: Single): TPointF;
+class function TBoardLayout.DealDeckPoint(const AWidth, AHeight: Single; const ATopInset: Single): TPointF;
 begin
-  var LCen := CenterRegion(AWidth, AHeight);
+  var LCen := CenterRegion(AWidth, AHeight, ATopInset);
   Result := PointF(LCen.Right - CardSize(AHeight).Width * 0.7, (LCen.Top + LCen.Bottom) / 2);
 end;
 {$ENDREGION}

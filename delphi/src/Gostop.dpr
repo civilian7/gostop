@@ -11,6 +11,8 @@ uses
   Gostop.Engine.AI in 'engine\Gostop.Engine.AI.pas',
   Gostop.Engine.Characters in 'engine\Gostop.Engine.Characters.pas',
   Gostop.Engine.Settings in 'engine\Gostop.Engine.Settings.pas',
+  SQLite in 'thirdparty\SQLite.pas',
+  Gostop.Data in 'engine\Gostop.Data.pas',
   Gostop.Sim.Replay in 'engine\Gostop.Sim.Replay.pas',
   Gostop.Board.Layout in 'engine\Gostop.Board.Layout.pas',
   Gostop.Draw.Palette in 'engine\Gostop.Draw.Palette.pas',
@@ -21,7 +23,6 @@ uses
   Gostop.Media.Assets in 'engine\Gostop.Media.Assets.pas',
   Gostop.Media.Audio in 'engine\Gostop.Media.Audio.pas',
   Gostop.Media.CardImages in 'engine\Gostop.Media.CardImages.pas',
-  Gostop.Engine.SaveGame in 'engine\Gostop.Engine.SaveGame.pas',
   Gostop.Board.Settlement in 'engine\Gostop.Board.Settlement.pas',
   Gostop.Board.Animation in 'engine\Gostop.Board.Animation.pas',
   Gostop.Board.Host in 'engine\Gostop.Board.Host.pas',
@@ -57,6 +58,7 @@ uses
   Gostop.Board.Dialog.Settings in 'engine\Gostop.Board.Dialog.Settings.pas',
   Gostop.Board.Dialog.MatchSetup in 'engine\Gostop.Board.Dialog.MatchSetup.pas',
   Gostop.Board in 'engine\Gostop.Board.pas',
+  Profile in 'Profile.pas' {frmProfile},
   Main in 'Main.pas' {frmMain};
 
 {$R *.res}

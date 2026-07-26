@@ -38,16 +38,16 @@ Thumbs.db
 # Generated resource (rebuilt from Gostop.manifest by build.ps1)
 *.res
 
-# Build output
-bin/
+# Build output (델파이 구현)
+delphi/bin/
 gostop.ini
-src/dcu/
-src/dcu_sim/
-src/dcu_replay/
+delphi/src/dcu/
+delphi/src/dcu_sim/
+delphi/src/dcu_replay/
 .gemini_key
 
 # Claude Code 로컬 설정(메모리·플러그인·세션)
 .claude/
 
 # 시뮬레이터 생성 로그(재생 픽스처 .rec 는 커밋)
-records/*.log
+delphi/records/*.log

@@ -32,8 +32,8 @@
 
 ### 코드 연동 지점
 - `assets\characters.json`: 20인 정본 데이터(이름·능력치·페르소나·대사·이미지 경로). **단일 진실 공급원.**
-- `src\engine\Gostop.Characters.pas`: JSON을 지연 로드해 조회 함수 제공(`NameOf`/`StatOf`/`AgeJobOf`/`PersonalityOf`/`PlaystyleOf`/`QuoteOf`/`CheerImageOf`/`SadImageOf` 등).
-- `src\engine\Gostop.Board.pas`: `LoadAvatarPool`/`FSeatAvatar`(아바타 4풀: 평상시·환호·슬픔·화남), `FSeatSkill`(난이도), `SeatDisplayName`(표시명), `BuildFinalSummary`/`DrawGameOver`/`ResultAvatarBitmap`(정산창 승자·패자 아바타, 박 여부로 화남/슬픔 결정).
+- `delphi\src\engine\Gostop.Characters.pas`: JSON을 지연 로드해 조회 함수 제공(`NameOf`/`StatOf`/`AgeJobOf`/`PersonalityOf`/`PlaystyleOf`/`QuoteOf`/`CheerImageOf`/`SadImageOf` 등).
+- `delphi\src\engine\Gostop.Board.pas`: `LoadAvatarPool`/`FSeatAvatar`(아바타 4풀: 평상시·환호·슬픔·화남), `FSeatSkill`(난이도), `SeatDisplayName`(표시명), `BuildFinalSummary`/`DrawGameOver`/`ResultAvatarBitmap`(정산창 승자·패자 아바타, 박 여부로 화남/슬픔 결정).
 - 아바타 파일 순서(`avatar_NN.png` 정렬) = JSON `index` 순서 = 본 문서 캐릭터 번호. **셋의 순서를 항상 일치시킬 것.**
 
 ---
@@ -48,7 +48,7 @@
 3. **정본 데이터**: `assets/characters.json`에 항목 추가/수정(이름·능력치·`ageJob`/`personality`/`playstyle`/
    `quotes`/`images`). `Gostop.Characters.pas`는 코드 수정 없이 자동 반영(지연 로드).
 4. **페르소나·대사**: 본 문서 §4에 카드 추가(JSON 작성의 원본 자료로 사용).
-5. `build.ps1` 실행(→ `bin\assets` 동기화 필수).
+5. `delphi\build.ps1` 실행(→ `delphi\bin\assets` 동기화 필수).
 
 ### 이미지 생성 요령 (같은 얼굴 방지)
 - **한 장씩 개별 생성**(그리드 금지), 캐릭터마다 **새 대화/새 시드**.

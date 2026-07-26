@@ -232,5 +232,5 @@ AI 100 기준 승률: vs 0 → 73% · vs 20 → 64% · vs 40 → 61% · vs 60 �
 - **좌석 편향 제거**: 대상 자리를 판마다 순환시킨다(3인이면 `LG mod 3`).
 - **발동 카운터 필수**: 조건 A에서 0회, 조건 B에서 >0회임을 함께 찍어 죽은 로직·배선 오류를 배제한다(7·8·9절 모두 적용).
 - **`Format` 주의**: Delphi `Format`은 `+` 플래그를 지원하지 않는다. `%+.4f`를 쓰면 그 자리에서 출력이 잘려 통계값이 사라진다.
-- 컴파일: `dcc64 -B -NSSystem;System.Win;Winapi -U<RTL release>;C:\works\projects\gostop\src\engine <파일>.dpr`
+- 컴파일: `dcc64 -B -NSSystem;System.Win;Winapi -U<RTL release>;C:\works\projects\gostop\delphi\src\engine <파일>.dpr`
 - 통계 주의: 800판 표준오차 ≈ ±1.8%p — 3%p 미만 차이는 유의하지 않음. 점수 기준 실측(6절)은 판별 순손익 차이의 표본표준편차로 표준오차(SE=s/√N)를 직접 계산해 95% 신뢰구간으로 판정.

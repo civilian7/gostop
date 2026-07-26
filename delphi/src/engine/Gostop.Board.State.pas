@@ -2,7 +2,7 @@
 
 // 보드의 기능별 상태 묶음(행위 없는 상태백 — 공개 필드). 흩어져 있던 관련 필드를 의미 단위로 묶는다.
 // 플로우·렌더·타이머는 전부 보드/컨트롤러 소유이고, 여기는 값과 최소한의 판정 메서드만 둔다.
-// TSeatLedger·TShodangState 는 세이브 직렬화 대상(TSaveMapper/보드 매핑 참조).
+// TSeatLedger 의 머니·전적은 이어하기 매치 스냅샷(Gostop.Data resume, JSON)으로 직렬화된다.
 
 interface
 

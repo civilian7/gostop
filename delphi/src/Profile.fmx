@@ -1,0 +1,12 @@
+object frmProfile: TfrmProfile
+  Left = 0
+  Top = 0
+  Caption = 'Profile'
+  ClientHeight = 560
+  ClientWidth = 720
+  Position = ScreenCenter
+  FormFactor.Width = 320
+  FormFactor.Height = 480
+  FormFactor.Devices = [Desktop]
+  DesignerMasterStyle = 0
+end

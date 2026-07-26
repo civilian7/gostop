@@ -12,6 +12,8 @@ uses
   FMX.Types,
   FMX.Controls,
   FMX.Forms,
+  Gostop.Data,
+  Profile,
   Gostop.Board;
 {$ENDREGION}
 
@@ -27,6 +29,7 @@ type
   private
     FBoard: TGostopBoard;
     procedure BoardExitRequest(Sender: TObject);
+    procedure BoardEditProfile(Sender: TObject);
     function IniPath: string;
     procedure LoadWindowGeometry;
     procedure SaveWindowGeometry;
@@ -107,11 +110,22 @@ begin
 
   LoadWindowGeometry;
 
+  // 사용자 데이터(프로필·전적·이어하기) SQLite 열기 — 보드 생성 전에 열어야 보드가 프로필을 읽는다
+  try
+    TGostopData.Open(TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'gostop.db'));
+  except
+    on E: Exception do
+    begin
+      // DB 열기 실패(sqlite3.dll 없음·파일 손상 등) — 프로필/전적 기능이 사실상 막힌다. 로깅은 보드 SCLog에 위임.
+    end;
+  end;
+
   // 보드를 폼 전체에 얹는다(모든 기능은 보드 안에 있음)
   FBoard := TGostopBoard.Create(Self);
   FBoard.Parent := Self;   // Parent 먼저 지정
   FBoard.Align := TAlignLayout.Client;
   FBoard.OnExitRequest := BoardExitRequest;
+  FBoard.OnEditProfile := BoardEditProfile;
 
   // 스페이스바 일시정지: 닉네임 입력 등 별도 컨트롤이 포커스를 갖지 않은 한 폼이 키를 받는다
   // (FMX는 VCL의 KeyPreview가 없음 — 포커스된 자식이 없을 때 폼으로 키 이벤트가 온다)
@@ -133,6 +147,7 @@ end;
 procedure TfrmMain.FormClose(Sender: TObject; var Action: TCloseAction);
 begin
   SaveWindowGeometry;
+  TGostopData.Close;
 end;
 
 procedure TfrmMain.FormKeyDown(Sender: TObject; var Key: Word; var KeyChar: WideChar; Shift: TShiftState);
@@ -148,6 +163,15 @@ end;
 procedure TfrmMain.BoardExitRequest(Sender: TObject);
 begin
   Close;
+end;
+
+// 타이틀 '프로필 설정' → 프로필 편집 폼(모달). 저장되면 보드가 DB에서 프로필을 다시 읽어 반영.
+procedure TfrmMain.BoardEditProfile(Sender: TObject);
+begin
+  if EditProfile then
+  begin
+    FBoard.ReloadProfile;
+  end;
 end;
 
 end.

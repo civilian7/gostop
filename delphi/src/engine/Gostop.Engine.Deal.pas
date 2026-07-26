@@ -14,6 +14,20 @@ uses
 {$ENDREGION}
 
 type
+  /// <summary>딜 한 단계에서 나눠 주는 대상.</summary>
+  TDealStepKind = (
+    dskFloor,
+    dskHand
+  );
+
+  /// <summary>딜 진행 순서의 한 단계(바닥 묶음 또는 플레이어당 손패 묶음).</summary>
+  TDealStep = record
+    /// <summary>이 단계가 바닥을 까는지, 손패를 돌리는지.</summary>
+    Kind: TDealStepKind;
+    /// <summary>바닥이면 까는 장수, 손패면 플레이어 1인당 장수.</summary>
+    Count: Integer;
+  end;
+
   /// <summary>딜(분배) 구성: 인원수·플레이어당 손패·바닥 장수.</summary>
   TDealConfig = record
     /// <summary>플레이어 수(2 이상).</summary>
@@ -23,14 +37,20 @@ type
     /// <summary>바닥에 까는 장수.</summary>
     FloorSize: Integer;
 
-    /// <summary>인원수에 맞는 표준 구성을 반환합니다. 2인=10/8, 3인=7/6.</summary>
-    /// <param name="APlayerCount">플레이어 수(2 또는 3).</param>
+    /// <summary>인원수에 맞는 표준 구성을 반환합니다. 2인=10/8, 3·4인=7/6.</summary>
+    /// <param name="APlayerCount">플레이어 수(2·3·4).</param>
     /// <exception cref="EHwatuError">표준값이 정의되지 않은 인원수면 발생(<see cref="Custom"/> 사용).</exception>
     class function ForPlayers(const APlayerCount: Integer): TDealConfig; static;
     /// <summary>사용자 지정 구성을 반환합니다.</summary>
     class function Custom(const APlayerCount: Integer; const AHandSize: Integer; const AFloorSize: Integer): TDealConfig; static;
     /// <summary>이 구성이 나눠 주는 총 장수(손패 합계 + 바닥).</summary>
     function DealtCount: Integer;
+    /// <summary>
+    ///   실물 화투 순서대로의 딜 단계 목록을 반환합니다. [바닥 묶음 → 플레이어별 손패 묶음]을
+    ///   두 바퀴 돌며, 2로 나눠떨어지지 않는 잔여는 첫 바퀴가 흡수합니다
+    ///   (2인=바닥4·각자5 ×2, 3·4인=바닥3·각자4 → 바닥3·각자3). 장수가 0인 단계는 제외됩니다.
+    /// </summary>
+    function Schedule: TArray<TDealStep>;
   end;
 
   /// <summary>
@@ -41,6 +61,7 @@ type
   private
     FHands: TObjectList<TList<THwatuCard>>;
     FFloor: TList<THwatuCard>;
+    FSeonIndex: Integer;
     FStock: TList<THwatuCard>;
     function MonthWithCount(const ACards: TList<THwatuCard>; const AThreshold: Integer; out AMonth: Integer): Boolean;
   public
@@ -68,6 +89,8 @@ type
 
     /// <summary>바닥(패) 목록. 끝이 맨 위.</summary>
     property Floor: TList<THwatuCard> read FFloor;
+    /// <summary>이 딜에서 선(先)이었던 플레이어 인덱스. 첫 카드는 그 다음 자리가 받았다.</summary>
+    property SeonIndex: Integer read FSeonIndex;
     /// <summary>뒷패 목록. 끝이 맨 위(다음 뽑을 카드).</summary>
     property Stock: TList<THwatuCard> read FStock;
   end;
@@ -76,22 +99,26 @@ type
   TDealer = record
   public
     /// <summary>
-    ///   주어진 덱을 구성대로 분배합니다. 손패는 카드 단위 라운드로빈으로, 이어서 바닥, 남은 것은 뒷패가 됩니다.
-    ///   덱은 이 호출로 소진됩니다(전달한 덱의 카드 목록은 비워짐).
+    ///   주어진 덱을 실물 화투 순서(<see cref="TDealConfig.Schedule"/>)대로 분배합니다.
+    ///   바닥 묶음과 손패 묶음을 번갈아 돌리며, 손패는 <b>선이 아니라 선 다음 자리부터</b> 받습니다.
+    ///   남은 카드는 뒷패가 되고, 덱은 이 호출로 소진됩니다(전달한 덱의 카드 목록은 비워짐).
     /// </summary>
     /// <param name="ADeck">분배할 덱(셔플되어 있어야 함).</param>
     /// <param name="AConfig">딜 구성.</param>
+    /// <param name="ASeonIndex">선(先)의 플레이어 인덱스. 첫 카드는 (선+1)번 자리가 받는다.</param>
     /// <returns>딜 결과 테이블 상태(호출자가 Free).</returns>
     /// <exception cref="EHwatuError">인원수가 2 미만이거나 덱 장수가 부족하면 발생.</exception>
-    class function Deal(const ADeck: TDeck; const AConfig: TDealConfig): TTableState; static;
+    class function Deal(const ADeck: TDeck; const AConfig: TDealConfig; const ASeonIndex: Integer = 0): TTableState; static;
     /// <summary>
     ///   덱을 새로 만들어 셔플한 뒤 분배합니다. 바닥에 보너스패나 총통이 나오면 지정 횟수까지 다시 섞어 분배합니다.
     /// </summary>
     /// <param name="AConfig">딜 구성.</param>
     /// <param name="ADeckOptions">덱 구성 옵션(보너스 포함 여부 등).</param>
     /// <param name="AMaxRedeals">바닥이 무효일 때 재분배 최대 횟수. 0이면 재분배하지 않음.</param>
+    /// <param name="ASeonIndex">선(先)의 플레이어 인덱스. 첫 카드는 (선+1)번 자리가 받는다.</param>
     /// <returns>딜 결과 테이블 상태(호출자가 Free).</returns>
-    class function DealFresh(const AConfig: TDealConfig; const ADeckOptions: TDeckOptions; const AMaxRedeals: Integer = 0): TTableState; static;
+    class function DealFresh(const AConfig: TDealConfig; const ADeckOptions: TDeckOptions; const AMaxRedeals: Integer = 0;
+      const ASeonIndex: Integer = 0): TTableState; static;
     /// <summary>
     ///   손패의 시작 잠재력(광·고도리·쌍피·페어)을 점수화합니다. AFloor를 주면 바닥과의
     ///   월 매칭(첫 턴부터 먹을 기회)을 크게 가산합니다. 운 보정용 품질 지표.
@@ -141,6 +168,10 @@ begin
       begin
         Result := Custom(3, 7, 6);
       end;
+    4:
+      begin
+        Result := Custom(4, 7, 6);
+      end;
   else
     begin
       raise EHwatuError.CreateFmt('%d인 표준 딜 구성이 정의되지 않았습니다. TDealConfig.Custom을 사용하세요.', [APlayerCount]);
@@ -158,6 +189,42 @@ end;
 function TDealConfig.DealtCount: Integer;
 begin
   Result := PlayerCount * HandSize + FloorSize;
+end;
+
+function TDealConfig.Schedule: TArray<TDealStep>;
+
+  function Step(const AKind: TDealStepKind; const ACount: Integer): TDealStep;
+  begin
+    Result.Kind := AKind;
+    Result.Count := ACount;
+  end;
+
+begin
+  // 실물 화투 리듬: [바닥 묶음 → 플레이어별 손패 묶음]을 두 바퀴 돈다.
+  // 2로 나눠떨어지지 않는 잔여는 첫 바퀴가 흡수한다(3·4인 손패 7장 → 첫 바퀴 4장, 둘째 바퀴 3장).
+  var LFloorLast := FloorSize div 2;
+  var LHandLast := HandSize div 2;
+
+  var LSteps := TList<TDealStep>.Create;
+  try
+    LSteps.Add(Step(dskFloor, FloorSize - LFloorLast));
+    LSteps.Add(Step(dskHand, HandSize - LHandLast));
+    LSteps.Add(Step(dskFloor, LFloorLast));
+    LSteps.Add(Step(dskHand, LHandLast));
+
+    // 장수가 0인 단계(예: 바닥 없는 커스텀 구성)는 순서에서 뺀다
+    for var I := LSteps.Count - 1 downto 0 do
+    begin
+      if LSteps[I].Count <= 0 then
+      begin
+        LSteps.Delete(I);
+      end;
+    end;
+
+    Result := LSteps.ToArray;
+  finally
+    LSteps.Free;
+  end;
 end;
 {$ENDREGION}
 
@@ -287,7 +354,7 @@ end;
 {$ENDREGION}
 
 {$REGION 'TDealer'}
-class function TDealer.Deal(const ADeck: TDeck; const AConfig: TDealConfig): TTableState;
+class function TDealer.Deal(const ADeck: TDeck; const AConfig: TDealConfig; const ASeonIndex: Integer): TTableState;
 begin
   if AConfig.PlayerCount < 2 then
   begin
@@ -299,21 +366,36 @@ begin
     raise EHwatuError.CreateFmt('덱이 %d장뿐이라 %d장을 분배할 수 없습니다.', [ADeck.Count, AConfig.DealtCount]);
   end;
 
+  // 음수·범위 밖 인덱스도 좌석 순환으로 정규화
+  var LSeon := ((ASeonIndex mod AConfig.PlayerCount) + AConfig.PlayerCount) mod AConfig.PlayerCount;
+
   Result := TTableState.Create(AConfig.PlayerCount);
   try
-    // 손패: 카드 단위 라운드로빈(실제 분배 방식 모사)
-    for var LRound := 1 to AConfig.HandSize do
-    begin
-      for var LPlayer := 0 to AConfig.PlayerCount - 1 do
-      begin
-        Result.Hand(LPlayer).Add(ADeck.Draw);
-      end;
-    end;
+    Result.FSeonIndex := LSeon;
 
-    // 바닥
-    for var I := 1 to AConfig.FloorSize do
+    for var LStep in AConfig.Schedule do
     begin
-      Result.Floor.Add(ADeck.Draw);
+      case LStep.Kind of
+        dskFloor:
+          begin
+            for var K := 1 to LStep.Count do
+            begin
+              Result.Floor.Add(ADeck.Draw);
+            end;
+          end;
+        dskHand:
+          begin
+            // 선은 마지막에 받는다 — 첫 묶음은 선 다음 자리부터 좌석 순환으로
+            for var LTurn := 1 to AConfig.PlayerCount do
+            begin
+              var LSeat := (LSeon + LTurn) mod AConfig.PlayerCount;
+              for var K := 1 to LStep.Count do
+              begin
+                Result.Hand(LSeat).Add(ADeck.Draw);
+              end;
+            end;
+          end;
+      end;
     end;
 
     // 뒷패: 남은 카드를 순서 그대로(끝=맨 위) 이관
@@ -332,7 +414,8 @@ begin
   Result := AState.FloorHasBonus or AState.FloorHasFourOfAKind(LMonth);
 end;
 
-class function TDealer.DealFresh(const AConfig: TDealConfig; const ADeckOptions: TDeckOptions; const AMaxRedeals: Integer): TTableState;
+class function TDealer.DealFresh(const AConfig: TDealConfig; const ADeckOptions: TDeckOptions; const AMaxRedeals: Integer;
+  const ASeonIndex: Integer): TTableState;
 begin
   var LDeck := TDeck.Create(ADeckOptions);
   try
@@ -345,7 +428,7 @@ begin
         LDeck.Shuffle;
 
         FreeAndNil(Result);
-        Result := Deal(LDeck, AConfig);
+        Result := Deal(LDeck, AConfig, ASeonIndex);
 
         if (LAttempt >= AMaxRedeals) or (not NeedsRedeal(Result)) then
         begin
@@ -546,7 +629,7 @@ begin
   AGame.Floor.AddRange(ATable.Floor);
   AGame.Stock.Clear;
   AGame.Stock.AddRange(ATable.Stock);
-  AGame.Current := 0;
+  AGame.Current := ATable.SeonIndex;   // 첫 차례는 선 — 딜 순서(선 다음부터 배분)와는 별개
   AGame.Phase := gpPlaying;
   AGame.Winner := -1;
   AGame.Events.Clear;

@@ -1,6 +1,6 @@
 # AI 상대는 어떻게 게임을 진행하는가
 
-이 문서는 컴퓨터 상대(`TAiPlayer`, `src/engine/Gostop.AI.pas`)가 매 턴 어떤 논리로 카드를 내고
+이 문서는 컴퓨터 상대(`TAiPlayer`, `delphi/src/engine/Gostop.AI.pas`)가 매 턴 어떤 논리로 카드를 내고
 고/스톱을 판단하는지 정리한 것이다. 엔진과 어긋나면 코드가 아니라 문서를 의심할 것.
 
 ---
@@ -136,7 +136,7 @@ AI는 시드 기반 LCG(선형합동생성기)로 난수를 만든다(`NextRando
 
 | 내용 | 파일 |
 |------|------|
-| AI 알고리즘 본체(`TAiPlayer`) | `src/engine/Gostop.AI.pas` |
-| 캐릭터별 배짱/욕심/유도 스킬 계산 | `src/engine/Gostop.Characters.pas` |
-| 난이도 선택 UI·좌석별 AI 인스턴스 생성 | `src/engine/Gostop.Board.pas` (`AI_SKILL_LABELS`/`VALUES`, `TAiPlayer.Create` 호출부) |
+| AI 알고리즘 본체(`TAiPlayer`) | `delphi/src/engine/Gostop.AI.pas` |
+| 캐릭터별 배짱/욕심/유도 스킬 계산 | `delphi/src/engine/Gostop.Characters.pas` |
+| 난이도 선택 UI·좌석별 AI 인스턴스 생성 | `delphi/src/engine/Gostop.Board.pas` (`AI_SKILL_LABELS`/`VALUES`, `TAiPlayer.Create` 호출부) |
 | 캐릭터 원본 데이터(능력치·페르소나) | `assets/avatars/characters.json`(사람이 읽는 설명은 `docs/characters.md`) |

@@ -15,6 +15,7 @@ uses
   System.Math.Vectors,
   System.Diagnostics,
   System.Generics.Collections,
+  System.JSON,
   Winapi.Windows,
   Winapi.ShellAPI,
   FMX.Types,
@@ -68,7 +69,7 @@ uses
   Gostop.Engine.FourPlayer,
   Gostop.Media.CardImages,
   Gostop.Media.Audio,
-  Gostop.Engine.SaveGame,
+  Gostop.Data,
   Gostop.Board.Settlement;
 {$ENDREGION}
 
@@ -121,8 +122,10 @@ type
     FBtnMenuExit: TRectF;
     FBtnMenuContinue: TRectF;  // 타이틀 '이어서 하기' 버튼(저장 파일 없으면 비활성 표시)
     FBtnMenuInfo: TRectF;      // 타이틀 '프로그램정보' 버튼
+    FBtnMenuProfile: TRectF;   // 타이틀 '프로필 설정' 버튼
     FCreditRect: TRectF;       // 우하단 제작자 크레딧(클릭=GitHub)
     FOnExitRequest: TNotifyEvent;
+    FOnEditProfile: TNotifyEvent;   // 타이틀 '프로필 설정' 클릭 → 앱(Main)이 프로필 폼을 띄운다
 
     // 프로그램 정보 다이얼로그(타이틀 화면 전용) — 자기완결 컴포넌트로 분리(Gostop.Board.Dialog.ProgramInfo).
     // 최초 열 때 생성해 보드 자식으로 얹고, 이후엔 Popup/Dismiss 로 표시/숨김만 한다.
@@ -131,6 +134,8 @@ type
     // 새게임(설정) — 인원수·난이도·아바타 선택. 자기완결 다이얼로그(Gostop.Board.Dialog.Settings)로 분리.
     // 아바타 피커는 보드-그림 유지(아바타 카드 클릭 시 이 다이얼로그가 숨고 피커가 뜬다 — 교대 표시).
     FConfig: TGameConfig;        // 게임 룰·플레이어 설정(피박/광박/고박/보너스/금액/시드/난이도)
+    FProfile: TProfileData;      // 프로필(닉네임·아바타·평생 전적) — DB 권위. 아래 런타임 필드로 미러 동기화.
+    FResumeAvailable: Boolean;   // '이어하기' 가능 여부 캐시(타이틀 매 프레임 DB 조회 회피)
     FSettingsDlg: TSettingsDialog;
 
     // 대전 설정 — 슬롯머신 연출로 AI 배정, 관전 모드. 자기완결 다이얼로그(Gostop.Board.Dialog.MatchSetup).
@@ -294,16 +299,15 @@ type
 
     procedure AiTimerTick(Sender: TObject);
     procedure ClearAgents;
-    procedure ClearGame(const ADeleteSave: Boolean = True);
+    procedure ClearGame;
     procedure GenerateFeltTile;
     procedure AfterAction;
     procedure StartPlay;
     procedure SetupAgentsAndEngine(const AFreshDeal: Boolean);
-    function  CanSaveGame: Boolean;
-    procedure SaveCurrentGame;
     procedure SaveMatchSnapshot;
     function  LoadSavedGame: Boolean;
     function  CanResumeMatch: Boolean;
+    procedure RefreshResumeAvailable;
     procedure StartNegotiation;
     procedure StartNegotiationDeal;
     procedure BeginNegotiationPrompt;
@@ -328,10 +332,12 @@ type
     function  FanGeometry: TFanGeometry;
     procedure DrawGiri;
     function  SeonActivePositions: TArray<TSeatPos>;
+    function  SeonGameIndex: Integer;
     function  SeonPosLabel(const APos: TSeatPos): string;
     procedure DrawSeonPick;
     procedure BeginShuffleEffect(const AOnDone: TProc);
-    procedure BeginDealAnimation(const AFloor: TArray<THwatuCard>; const ACounts: TArray<Integer>; const AOnDone: TProc);
+    procedure BeginDealAnimation(const AFloor: TArray<THwatuCard>; const AConfig: TDealConfig; const AOrder: TArray<TSeatPos>;
+      const AOnDone: TProc);
     function  DealDeckPoint: TPointF;
     procedure StartBonusPick(const AStockIndex: Integer);
     procedure DrawBonusDraw;
@@ -405,6 +411,10 @@ type
     function  CfgDeckOptions: TDeckOptions;
     procedure LoadSettings;
     procedure SaveSettings;
+    function  GetHasProfile: Boolean;
+    procedure LoadProfileFromDb;
+    procedure SyncProfileToRuntime;
+    procedure BumpProfileStats(const AWins, ALosses, ANagaris, ADeaths4p, AGwangSales, AKills, ARefills: Integer);
     procedure OpenMatchSetup(const ACount: Integer);
     procedure ShowMatchSetupDialog;
     function  MatchRowInfo(const ARow: Integer): TMatchRowInfo;
@@ -511,6 +521,12 @@ type
     property BackColor: string read FBackColor write FBackColor;
     /// <summary>타이틀 메뉴의 '종료' 클릭 시(폼이 닫기 처리).</summary>
     property OnExitRequest: TNotifyEvent read FOnExitRequest write FOnExitRequest;
+    /// <summary>타이틀 '프로필 설정' 클릭 시(폼이 프로필 편집 모달을 띄우고, 저장되면 ReloadProfile 호출).</summary>
+    property OnEditProfile: TNotifyEvent read FOnEditProfile write FOnEditProfile;
+    /// <summary>프로필이 설정됐는가(아바타를 골랐는가). 미설정이면 새게임·이어하기 비활성.</summary>
+    property HasProfile: Boolean read GetHasProfile;
+    /// <summary>DB에서 프로필을 다시 읽어 런타임 미러(닉네임·아바타·전적)를 갱신하고 리페인트한다.</summary>
+    procedure ReloadProfile;
     /// <summary>상태가 바뀔 때(폼이 버튼·상태표시 갱신용).</summary>
     property OnStateChanged: TNotifyEvent read FOnStateChanged write FOnStateChanged;
     /// <summary>게임이 끝났을 때.</summary>
@@ -754,12 +770,14 @@ begin
   FConfig.Reset;
 
   Randomize;   // 아바타 랜덤 배정·AI 연출용(덱 셔플은 별도 보안 난수 사용)
-  LoadSettings;   // INI(gostop.ini)에서 룰·볼륨·배속·아바타 복원
+  LoadSettings;   // INI(gostop.ini)에서 룰·볼륨·배속 복원
+  LoadProfileFromDb;   // 프로필(닉네임·아바타·전적)은 DB(Gostop.Data)에서 — 런타임 필드로 미러
+  RefreshResumeAvailable;   // 지난 세션의 이어하기 스냅샷 존재 여부 캐시(타이틀 버튼 활성 판정)
 end;
 
 destructor TGostopBoard.Destroy;
 begin
-  ClearGame(False);   // 앱 종료에 의한 정리 — 저장 파일은 보존('이어하기'가 살아있어야 함)
+  ClearGame;   // 앱 종료에 의한 정리(이어하기 스냅샷은 DB에 보존됨)
   FreeAndNil(FAiObjects);
   FreeAndNil(FTurnEvents);
   FreeAndNil(FBonusRects);
@@ -809,7 +827,7 @@ begin
   end;
 end;
 
-procedure TGostopBoard.ClearGame(const ADeleteSave: Boolean);
+procedure TGostopBoard.ClearGame;
 begin
   FAiTimer.Enabled := False;
 
@@ -922,13 +940,9 @@ begin
   FreeAndNil(FGame);
   FreeAndNil(FTable4);
 
-  // 타이틀 복귀·새 게임 시작 등 진행 중 게임이 사라지는 경로에서는 저장 파일도 함께 정리.
-  // 단, 소멸자에서 정리 목적으로 호출될 때는 지우면 안 됨(앱을 그냥 닫은 것 — '이어하기'가
-  // 살아있어야 함) → ADeleteSave=False로 호출
-  if ADeleteSave then
-  begin
-    TGostopSaveGame.Delete;
-  end;
+  // 이어하기 스냅샷(DB resume)은 여기서 건드리지 않는다 — 타이틀 복귀·새 게임 진입으로
+  // 지워지면 안 되고(그게 "자꾸 풀림" 원인), 오직 판 종료 시 SaveMatchSnapshot 이
+  // 저장/삭제(오링·관전)를 관리한다.
 end;
 
 procedure TGostopBoard.GenerateFeltTile;
@@ -1124,15 +1138,20 @@ begin
     var LProceed: TProc<TDeck> :=
       procedure(ADeck: TDeck)
       var
-        LCounts: TArray<Integer>;   // 클로저(딜 완료 콜백)가 캡처하므로 var 블록 선언(인라인 캡처 금지)
+        LConfig: TDealConfig;        // 클로저(딜 완료 콜백)가 캡처하므로 var 블록 선언(인라인 캡처 금지)
+        LOrder: TArray<TSeatPos>;    // 실제 배분 순서(선 다음 자리부터)의 물리 위치 — 딜 애니가 그대로 재현
       begin
-        var LConfig := TDealConfig.ForPlayers(2);
-        if FPlayerCount = 3 then
+        LConfig := TDealConfig.ForPlayers(FPlayerCount);
+
+        // 선은 마지막에 받는다 — 딜은 선 다음 자리부터 시작
+        var LSeon := SeonGameIndex;
+        SetLength(LOrder, FPlayerCount);
+        for var I := 0 to FPlayerCount - 1 do
         begin
-          LConfig := TDealConfig.Custom(3, 7, 6);
+          LOrder[I] := PhysicalPos((LSeon + 1 + I) mod FPlayerCount);
         end;
 
-        var LTable := TDealer.Deal(ADeck, LConfig);
+        var LTable := TDealer.Deal(ADeck, LConfig, LSeon);
         try
           FSeatMap := nil;   // 2/3인은 좌석맵 미사용
           var LNames: TArray<string>;
@@ -1150,17 +1169,11 @@ begin
           FGame.Player(I).Name := SeatDisplayName(PhysicalPos(I));
         end;
 
-        SetLength(LCounts, 4);
-        for var I := 0 to FPlayerCount - 1 do
-        begin
-          LCounts[Ord(PhysicalPos(I))] := FGame.Player(I).Hand.Count;
-        end;
-
         // 딜 전에 바닥이 잠시 뒤섞이는 연출을 먼저 보여준 뒤 실제 딜 애니메이션 시작
         BeginShuffleEffect(
           procedure
           begin
-            BeginDealAnimation(FGame.Floor.ToArray, LCounts,
+            BeginDealAnimation(FGame.Floor.ToArray, LConfig, LOrder,
               procedure
               begin
                 StartPlay;
@@ -1187,6 +1200,26 @@ end;
 function TGostopBoard.SeonActivePositions: TArray<TSeatPos>;
 begin
   Result := TSeatMapping.TurnCycle(FPlayerCount);
+end;
+
+// 선(FNextStartPos)에 해당하는 딜 좌석 인덱스. FGame 없이도 계산 가능해 딜 직전에 쓸 수 있다.
+// 4인은 딜 인덱스가 선 기준 논리 좌석이라 선이 항상 0(협상 전이라 FSeatMap도 아직 없다).
+function TGostopBoard.SeonGameIndex: Integer;
+begin
+  Result := 0;
+  if FPlayerCount >= 4 then
+  begin
+    Exit;
+  end;
+
+  for var I := 0 to FPlayerCount - 1 do
+  begin
+    if PhysicalPos(I) = FNextStartPos then
+    begin
+      Result := I;
+      Break;
+    end;
+  end;
 end;
 
 function TGostopBoard.SeonPosLabel(const APos: TSeatPos): string;
@@ -1324,15 +1357,15 @@ begin
   Result := PointF(LCommon.Right - 12 - CardSize.Width / 2, (LCommon.Top + LCommon.Bottom) / 2);
 end;
 
-procedure TGostopBoard.BeginDealAnimation(const AFloor: TArray<THwatuCard>; const ACounts: TArray<Integer>; const AOnDone: TProc);
+procedure TGostopBoard.BeginDealAnimation(const AFloor: TArray<THwatuCard>; const AConfig: TDealConfig; const AOrder: TArray<TSeatPos>;
+  const AOnDone: TProc);
 var
   LFlies: TList<TDealFly>;
-  LTotal: array [TSeatPos] of Integer;
   LFliesArr: TArray<TDealFly>;
   LOnDone: TProc;   // 클로저가 캡처하므로 var 블록에 둔다
 
-  // 자리 APos의 AIndex번째 손패(총 ATotal장) 착지 정보 — 아바타 카드로 빨려들어가듯 날아감
-  function HandFly(const APos: TSeatPos; const AIndex, ATotal: Integer): TDealFly;
+  // 자리 APos에 떨어지는 손패 한 장의 착지 정보 — 아바타 카드로 빨려들어가듯 날아감
+  function HandFly(const APos: TSeatPos): TDealFly;
   begin
     Result := Default(TDealFly);
     Result.IsFloor := False;
@@ -1363,8 +1396,8 @@ var
     Result.Angle := (Random - 0.5) * 36;   // -18~+18도, 자리 무관 흐트러진 각도
   end;
 
-  // 바닥 AIndex번째(총 ATotal장) 착지 정보 — 착지 후 실제 배치(FloorLayout)와 동일한 위치·크기로.
-  function FloorFly(const ACard: THwatuCard; const AIndex, ATotal: Integer): TDealFly;
+  // 바닥 AIndex번째 카드의 착지 정보 — 착지 후 실제 배치(FloorLayout)와 동일한 위치·크기로.
+  function FloorFly(const ACard: THwatuCard; const AIndex: Integer): TDealFly;
   begin
     Result := Default(TDealFly);
     Result.IsFloor := True;
@@ -1376,7 +1409,24 @@ var
 
     // 착지점을 실제 바닥 배치(FloorLayout)와 정확히 일치시킨다. 예전엔 CenterRegion 기반 임시
     // 그리드라 딜 중 바닥패가 공동영역 '위'로 벗어났다가 착지 후 아래로 튀어 내려오는 버그가 있었다.
-    var LRects := FloorLayout(FGame.Floor);
+    // 4인 협상 전 딜은 아직 FGame이 없고 바닥이 FTable4에 있으므로 그쪽을 쓴다(FGame 직접 참조 시 nil AV).
+    var LFloorList: TList<THwatuCard> := nil;
+    if Assigned(FGame) then
+    begin
+      LFloorList := FGame.Floor;
+    end
+    else
+    if Assigned(FTable4) then
+    begin
+      LFloorList := FTable4.Floor;
+    end;
+
+    var LRects: TArray<TRectF> := nil;
+    if Assigned(LFloorList) then
+    begin
+      LRects := FloorLayout(LFloorList);
+    end;
+
     if (AIndex >= 0) and (AIndex <= High(LRects)) then
     begin
       var LR := LRects[AIndex];
@@ -1400,47 +1450,35 @@ begin
   LOnDone := AOnDone;
   LFlies := TList<TDealFly>.Create;
   try
-    for var LP := spTop to spRight do
+    // 실제 분배(TDealer.Deal)와 같은 순서·리듬으로 날린다: 바닥 묶음 → 자리별 손패 묶음 ×2.
+    // AOrder 는 선 다음 자리부터의 물리 위치 순서라, 화면에서도 선이 마지막에 받는다.
+    var LFloorIdx := 0;
+    for var LStep in AConfig.Schedule do
     begin
-      LTotal[LP] := 0;
-      if Ord(LP) <= High(ACounts) then
-      begin
-        LTotal[LP] := ACounts[Ord(LP)];
-      end;
-    end;
+      case LStep.Kind of
+        dskFloor:
+          begin
+            for var K := 1 to LStep.Count do
+            begin
+              if LFloorIdx > High(AFloor) then
+              begin
+                Break;
+              end;
 
-    // 전통 리듬: 손패 절반(자리별 묶음) → 바닥 절반 → 손패 나머지 → 바닥 나머지
-    var LFloorHalf := (Length(AFloor) + 1) div 2;
-    for var LPass := 0 to 1 do
-    begin
-      for var LP := spTop to spRight do
-      begin
-        var LHalf := (LTotal[LP] + 1) div 2;
-        var LFrom := 0;
-        var LTo := LHalf - 1;
-        if LPass = 1 then
-        begin
-          LFrom := LHalf;
-          LTo := LTotal[LP] - 1;
-        end;
-
-        for var K := LFrom to LTo do
-        begin
-          LFlies.Add(HandFly(LP, K, LTotal[LP]));
-        end;
-      end;
-
-      var LF0 := 0;
-      var LF1 := LFloorHalf - 1;
-      if LPass = 1 then
-      begin
-        LF0 := LFloorHalf;
-        LF1 := High(AFloor);
-      end;
-
-      for var K := LF0 to LF1 do
-      begin
-        LFlies.Add(FloorFly(AFloor[K], K, Length(AFloor)));
+              LFlies.Add(FloorFly(AFloor[LFloorIdx], LFloorIdx));
+              Inc(LFloorIdx);
+            end;
+          end;
+        dskHand:
+          begin
+            for var LP in AOrder do
+            begin
+              for var K := 1 to LStep.Count do
+              begin
+                LFlies.Add(HandFly(LP));
+              end;
+            end;
+          end;
       end;
     end;
 
@@ -1577,7 +1615,8 @@ begin
   RequestGiri(LDeck,
     procedure(ADeck: TDeck)
     begin
-      FTable4 := TDealer.Deal(ADeck, TDealConfig.Custom(4, 7, 6));
+      // 4인은 딜 인덱스가 선 기준 논리 좌석이라 선이 0 — 첫 카드는 그 다음(P2)이 받는다
+      FTable4 := TDealer.Deal(ADeck, TDealConfig.ForPlayers(4), 0);
       ADeck.Free;   // 기리가 넘긴 덱 — 해제 책임도 함께 넘어온다
       StartNegotiationDeal;
     end);
@@ -1585,13 +1624,22 @@ end;
 
 // 딜 완료 후 협상 애니·진행(기리 콜백에서 호출)
 procedure TGostopBoard.StartNegotiationDeal;
+var
+  LOrder: TArray<TSeatPos>;   // 셔플 연출 콜백(클로저)이 캡처하므로 var 블록 선언
 begin
   // 딜 애니메이션(4자리 각 7장 + 바닥) 후 협상 진행
+  // 배분 순서는 선 다음 논리 좌석(P2)부터 — 논리 좌석 → 물리 위치는 선 기준 반시계 배치
+  SetLength(LOrder, 4);
+  for var I := 0 to 3 do
+  begin
+    LOrder[I] := TSeatPos((Ord(FNextStartPos) + 1 + I) mod 4);
+  end;
+
   // 딜 전에 바닥이 잠시 뒤섞이는 연출을 먼저 보여준 뒤 실제 딜 애니메이션 시작
   BeginShuffleEffect(
     procedure
     begin
-      BeginDealAnimation(FTable4.Floor.ToArray, [7, 7, 7, 7],
+      BeginDealAnimation(FTable4.Floor.ToArray, TDealConfig.ForPlayers(4), LOrder,
         procedure
         begin
           TGostopAudio.Instance.Play('sfx_negotiate');
@@ -1793,8 +1841,7 @@ begin
     // 내가(물리 좌석=하단) 광을 판 경우 광판 횟수 누적(관전이면 사람 아님)
     if (LSellerPos = spBottom) and (not FSpectator) then
     begin
-      Inc(FConfig.GwangSaleCount);
-      SaveSettings;
+      BumpProfileStats(0, 0, 0, 0, 1, 0, 0);   // 광팔기 +1
     end;
 
     for var LP := 0 to High(FGwang.PayerSeats) do
@@ -1835,6 +1882,12 @@ begin
 
   FFold.PendingCount := LFoldCount;
   FFold.PendingPos := SeatPosOfLogical(LRound.SitOutSeat);
+
+  // 4인에서 사람이 광을 팔지 않고 죽어서 빠지면 '죽음' 1회 기록(광을 팔았으면 위에서 광팔기로 집계됨)
+  if (not FSpectator) and (FFold.PendingPos = spBottom) and (not FGwang.Sold) then
+  begin
+    BumpProfileStats(0, 0, 0, 1, 0, 0, 0);   // 4인 죽음 +1
+  end;
 
   if FGwang.Sold then
   begin
@@ -2134,178 +2187,143 @@ begin
   AfterAction;
 end;
 
-// 지금 상태를 안전하게 저장해도 되는지: 엔진 내부에 직렬화되지 않는 임시 상태(뒤집기 선택 대기 등)가
-// 없고, 딜·기리·협상·쇼당 대기 등 화면 연출이 끼어 있지 않은 "안정 상태"인지 확인한다.
-function TGostopBoard.CanSaveGame: Boolean;
-begin
-  Result := Assigned(FGame) and Assigned(FEngine)
-    and (FGame.Phase in [gpPlaying, gpAwaitingGoStop, gpAwaitingBonusDraw])
-    and (not FGiriRite.Active) and (not FSeonPick.Active) and (not FDealing) and (not FShuffling)
-    and (not FNegotiating) and (not FGwangSale.Active) and (not FAvatarPicking)
-    and (not FShodang.Pending) and (not FChoice.FloorActive) and (not FChoice.FlipActive);
-end;
-
-// 현재 매치+게임 상태를 파일로 저장한다(AfterAction에서 안전할 때마다 자동 호출).
-// 매치(좌석)·쇼당 필드는 보드 소유라 여기서 채우고, 게임 상태 부분은 TSaveMapper 가 변환한다.
-procedure TGostopBoard.SaveCurrentGame;
-begin
-  // Default 초기화 필수 — MatchOnly 등 비관리 필드가 스택 쓰레기값으로 저장되는 것을 막는다
-  var LData := Default(TSaveData);
-  LData.PlayerCount := FPlayerCount;
-  LData.Spectator := FSpectator;
-  LData.NextStartPos := Ord(FNextStartPos);
-  LData.Stakes := FLedger.Stakes;
-  LData.SitOutSeat := FSitOutSeat;
-  LData.SeatMap := Copy(FSeatMap);
-
-  SetLength(LData.RowPos, 4);
-  for var S := 0 to 3 do
-  begin
-    LData.RowPos[S] := Ord(FRowPos[S]);
-  end;
-
-  for var S := 0 to 3 do
-  begin
-    var LPos := TSeatPos(S);
-    LData.Seats[S].Avatar := FSeatAvatar[LPos];
-    LData.Seats[S].Skill := FSeatSkill[LPos];
-    LData.Seats[S].Money := FLedger.Money[LPos];
-    LData.Seats[S].Wins := FLedger.Wins[LPos];
-    LData.Seats[S].Losses := FLedger.Losses[LPos];
-    LData.Seats[S].GaveUpLast := FLedger.GaveUpLast[LPos];
-  end;
-
-  TSaveMapper.GameToData(FGame, LData);
-
-  LData.ShodangActive := FShodang.Active;
-  LData.ShodangCaller := FShodang.Caller;
-  LData.ShodangAccepter := FShodang.Accepter;
-  LData.ShodangDecliner := FShodang.Decliner;
-
-  TGostopSaveGame.Save(LData);
-end;
-
-// 판이 끝난 뒤 '매치 정보만' 저장한다(진행 중인 게임 없음).
-// 이게 있어야 앱을 껐다 켜도 머니·전적을 유지한 채 '이어하기'로 다음 판을 시작할 수 있다.
-// 사람이 오링됐거나 관전 모드면 이어갈 매치가 아니므로 저장하지 않는다.
+// 판 종료 후 '매치 스냅샷'(인원·난이도·머니·전적)을 DB(resume)에 저장한다. 이어하기는 이 스냅샷으로
+// 다음 판을 시작한다(중간 게임 상태는 저장하지 않음). 오링(사람 파산)·관전이면 스냅샷을 지운다(이어하기 불가).
 procedure TGostopBoard.SaveMatchSnapshot;
 begin
-  if FSpectator or (FLedger.IsBroke(spBottom)) then
-  begin
-    TGostopSaveGame.Delete;
-    Exit;
-  end;
-
-  var LData: TSaveData;
-  LData := Default(TSaveData);
-  LData.MatchOnly := True;
-  LData.PlayerCount := FPlayerCount;
-  LData.Spectator := FSpectator;
-  LData.NextStartPos := Ord(FNextStartPos);
-  LData.Stakes := FLedger.Stakes;
-  LData.SitOutSeat := -1;   // 다음 판 협상에서 새로 정해진다
-  LData.SeatMap := nil;
-
-  SetLength(LData.RowPos, 4);
-  for var S := 0 to 3 do
-  begin
-    LData.RowPos[S] := Ord(FRowPos[S]);
-  end;
-
-  for var S := 0 to 3 do
-  begin
-    var LPos := TSeatPos(S);
-    LData.Seats[S].Avatar := FSeatAvatar[LPos];
-    LData.Seats[S].Skill := FSeatSkill[LPos];
-    LData.Seats[S].Money := FLedger.Money[LPos];
-    LData.Seats[S].Wins := FLedger.Wins[LPos];
-    LData.Seats[S].Losses := FLedger.Losses[LPos];
-    LData.Seats[S].GaveUpLast := FLedger.GaveUpLast[LPos];
-  end;
-
-  TGostopSaveGame.Save(LData);
-end;
-
-// 저장 파일을 읽어 매치·게임 상태를 통째로 복원하고 플레이를 재개한다. 실패 시 False(상태 변경 없음).
-function TGostopBoard.LoadSavedGame: Boolean;
-begin
-  var LData: TSaveData;
-  Result := TGostopSaveGame.TryLoad(LData);
-  if not Result then
+  if not TGostopData.IsOpen then
   begin
     Exit;
   end;
 
-  ClearGame;
+  if FSpectator or FLedger.IsBroke(spBottom) then
+  begin
+    TGostopData.SaveResume('');   // 이어하기 불가(오링/관전)
+    FResumeAvailable := False;
+    Exit;
+  end;
+
+  var LRoot := TJSONObject.Create;
   try
-    FPlayerCount := LData.PlayerCount;
-    FSpectator := LData.Spectator;
-    FNextStartPos := TSeatPos(EnsureRange(LData.NextStartPos, 0, 3));
-    FLedger.Stakes := Max(1, LData.Stakes);
-    FSitOutSeat := LData.SitOutSeat;
-    FSeatMap := Copy(LData.SeatMap);
+    LRoot.AddPair('players', TJSONNumber.Create(FPlayerCount));
+    LRoot.AddPair('nextStart', TJSONNumber.Create(Ord(FNextStartPos)));
+    LRoot.AddPair('stakes', TJSONNumber.Create(FLedger.Stakes));
 
-    for var S := 0 to Min(3, High(LData.RowPos)) do
+    var LRow := TJSONArray.Create;
+    for var S := 0 to 3 do
     begin
-      FRowPos[S] := TSeatPos(EnsureRange(LData.RowPos[S], 0, 3));
+      LRow.Add(Ord(FRowPos[S]));
     end;
 
-    // 새게임/설정 화면을 거치지 않고 타이틀에서 곧바로 이어하기로 들어오면 FRoster.Pool이
-    // 아직 비어 있어(nil) 캐릭터 이미지 대신 절차 생성 폴백 얼굴이 그려진다 — 미리 로드해 둔다.
-    LoadAvatarPool;
+    LRoot.AddPair('rowPos', LRow);
 
+    var LSeats := TJSONArray.Create;
     for var S := 0 to 3 do
     begin
       var LPos := TSeatPos(S);
-      FSeatAvatar[LPos] := LData.Seats[S].Avatar;
-      FSeatSkill[LPos] := LData.Seats[S].Skill;
-      FLedger.Money[LPos] := LData.Seats[S].Money;
-      FLedger.Wins[LPos] := LData.Seats[S].Wins;
-      FLedger.Losses[LPos] := LData.Seats[S].Losses;
-      FLedger.GaveUpLast[LPos] := LData.Seats[S].GaveUpLast;
+      var LObj := TJSONObject.Create;
+      LObj.AddPair('avatar', TJSONNumber.Create(FSeatAvatar[LPos]));
+      LObj.AddPair('skill', TJSONNumber.Create(FSeatSkill[LPos]));
+      LObj.AddPair('money', TJSONNumber.Create(FLedger.Money[LPos]));
+      LObj.AddPair('wins', TJSONNumber.Create(FLedger.Wins[LPos]));
+      LObj.AddPair('losses', TJSONNumber.Create(FLedger.Losses[LPos]));
+      LObj.AddPair('gaveUp', TJSONBool.Create(FLedger.GaveUpLast[LPos]));
+      LSeats.Add(LObj);
     end;
 
-    // 매치 정보만 있는 스냅샷(직전 판이 끝난 상태) — 복원할 게임이 없으므로 곧바로 다음 판을 시작한다.
-    // 선은 저장된 FNextStartPos(직전 승자)를 그대로 쓴다.
-    if LData.MatchOnly then
-    begin
-      // AI 난이도는 사람이 아닌 자리에서 읽는다(사람 자리는 AI 레벨과 무관)
-      FAiSkill := FSeatSkill[spTop];
-      if FAiSkill <= 0 then
-      begin
-        FAiSkill := FConfig.AiSkill;
-      end;
-
-      BeginSeatReplacement(FNextStartPos);   // 오링된 AI 자리는 새 캐릭터로 교체 후 다음 판
-      Exit(True);
-    end;
-
-    // 게임 상태 부분(플레이어·바닥·뒷패·뻑)은 매퍼가 통째로 복원한다(실패 시 EHwatuError → 아래 except)
-    FGame := TSaveMapper.CreateGame(LData);
-
-    FShodang.Active := LData.ShodangActive;
-    FShodang.Caller := LData.ShodangCaller;
-    FShodang.Accepter := LData.ShodangAccepter;
-    FShodang.Decliner := LData.ShodangDecliner;
-
-    SetupAgentsAndEngine(False);
-    Result := True;
-  except
-    // 손상되거나 값이 어긋난 저장 파일(잘못된 카드 ID 등 → EHwatuError) — 반쯤 복원된 상태
-    // (FGame 있음·FEngine nil)를 그대로 두면 다음 클릭에서 nil 역참조로 이어지므로, 상태를
-    // 통째로 정리하고 문제의 저장 파일도 삭제한다. 호출부가 False 를 받아 안내 문구를 띄운다
-    ClearGame(True);
-    Result := False;
+    LRoot.AddPair('seats', LSeats);
+    TGostopData.SaveResume(LRoot.ToJSON);
+    FResumeAvailable := True;
+  finally
+    LRoot.Free;
   end;
 end;
 
-// 저장 파일(중단된 대국)이 없어도 '이어하기'를 쓸 수 있는가: 직전에 끝낸 매치 설정이 아직
-// 메모리에 남아 있고(FSeatAvatar[spBottom]로 판정 — 한 번도 대전 설정을 거치지 않았으면 -1),
-// 지금 게임이 진행 중이 아니며, 사람이 오링되지 않은 경우. 이 경우 새 대전 설정 없이
-// 직전과 같은 게임모드(인원수·AI 난이도 등)로, 머니·전적을 유지한 채 바로 다음 판을 시작한다.
+// DB의 매치 스냅샷을 읽어 직전 매치 설정(인원·난이도·머니·전적)으로 다음 판을 시작한다. 실패 시 False.
+function TGostopBoard.LoadSavedGame: Boolean;
+begin
+  Result := False;
+  var LJson: string;
+  if not (TGostopData.IsOpen and TGostopData.LoadResume(LJson)) then
+  begin
+    Exit;
+  end;
+
+  var LVal := TJSONObject.ParseJSONValue(LJson);
+  if not (LVal is TJSONObject) then
+  begin
+    LVal.Free;
+    Exit;
+  end;
+
+  try
+    var LRoot := TJSONObject(LVal);
+    ClearGame;   // 진행 게임 정리(DB resume은 ClearGame이 건드리지 않는다)
+
+    FPlayerCount := EnsureRange(LRoot.GetValue<Integer>('players', 3), 2, 4);
+    FSpectator := False;
+    FNextStartPos := TSeatPos(EnsureRange(LRoot.GetValue<Integer>('nextStart', 1), 0, 3));
+    FLedger.Stakes := Max(1, LRoot.GetValue<Integer>('stakes', 1));
+    FSitOutSeat := -1;
+    FSeatMap := nil;
+
+    var LRow: TJSONArray;
+    if LRoot.TryGetValue<TJSONArray>('rowPos', LRow) then
+    begin
+      for var S := 0 to Min(3, LRow.Count - 1) do
+      begin
+        var LNum := LRow.Items[S] as TJSONNumber;
+        FRowPos[S] := TSeatPos(EnsureRange(LNum.AsInt, 0, 3));
+      end;
+    end;
+
+    // 타이틀에서 곧바로 이어하기로 들어오면 아바타 풀이 아직 비어 있으므로 미리 로드
+    LoadAvatarPool;
+
+    var LSeats: TJSONArray;
+    if LRoot.TryGetValue<TJSONArray>('seats', LSeats) then
+    begin
+      for var S := 0 to Min(3, LSeats.Count - 1) do
+      begin
+        var LPos := TSeatPos(S);
+        var LObj := LSeats.Items[S] as TJSONObject;
+        FSeatAvatar[LPos] := LObj.GetValue<Integer>('avatar', -1);
+        FSeatSkill[LPos] := LObj.GetValue<Integer>('skill', FConfig.AiSkill);
+        FLedger.Money[LPos] := LObj.GetValue<Integer>('money', FConfig.SeedMoney);
+        FLedger.Wins[LPos] := LObj.GetValue<Integer>('wins', 0);
+        FLedger.Losses[LPos] := LObj.GetValue<Integer>('losses', 0);
+        FLedger.GaveUpLast[LPos] := LObj.GetValue<Boolean>('gaveUp', False);
+      end;
+    end;
+
+    // AI 난이도는 사람이 아닌 자리에서 읽는다(사람 자리는 AI 레벨과 무관)
+    FAiSkill := FSeatSkill[spTop];
+    if FAiSkill <= 0 then
+    begin
+      FAiSkill := FConfig.AiSkill;
+    end;
+
+    BeginSeatReplacement(FNextStartPos);   // 오링된 AI 자리는 새 캐릭터로 교체 후 다음 판
+    Result := True;
+  finally
+    LVal.Free;
+  end;
+end;
+
+// '이어하기' 가능 여부: 지금 게임이 진행 중이 아니고, 관전이 아니며, DB에 매치 스냅샷이 남아 있는가.
+// 스냅샷 존재 여부는 FResumeAvailable 캐시로 판정한다(타이틀 매 프레임 DB 조회 회피). 캐시는 판
+// 종료(SaveMatchSnapshot)·앱 시작(RefreshResumeAvailable)에서 갱신된다. 타이틀 복귀(ClearGame)로는
+// 스냅샷이 지워지지 않으므로 앱 재시작에도 유지된다("자꾸 풀림" 해결).
 function TGostopBoard.CanResumeMatch: Boolean;
 begin
-  Result := (FGame = nil) and (not FSpectator) and (FSeatAvatar[spBottom] >= 0) and (FLedger.Money[spBottom] > 0);
+  Result := (FGame = nil) and (not FSpectator) and FResumeAvailable;
+end;
+
+// DB에 이어하기 스냅샷이 남아 있는지 조회해 캐시를 갱신한다(앱 시작 시 1회).
+procedure TGostopBoard.RefreshResumeAvailable;
+begin
+  var LDummy: string;
+  FResumeAvailable := TGostopData.IsOpen and TGostopData.LoadResume(LDummy);
 end;
 
 // 정산 계산은 Gostop.Board.Settlement.TGostopSettlement.Build(순수 함수)에 위임하고,
@@ -2355,12 +2373,7 @@ begin
     FLedger.Money[TSeatPos(S)] := LOut.MoneyAfter[S];
   end;
 
-  if LOut.NewlyBrokeCount > 0 then
-  begin
-    FConfig.KillCount := FConfig.KillCount + LOut.NewlyBrokeCount;
-    SaveSettings;
-  end;
-
+  // 매치 원장(FLedger)의 승/패는 참가한 전 좌석 기준으로 누적(승자/패자 배지 표시용)
   if LOut.WinnerSeat >= 0 then
   begin
     Inc(FLedger.Wins[TSeatPos(LOut.WinnerSeat)]);
@@ -2371,32 +2384,46 @@ begin
         Inc(FLedger.Losses[TSeatPos(LSeat)]);
       end;
     end;
+  end;
 
-    // 내 총 전적(영구 누적) — 사람이 이번 판에 실제로 참가했을 때만 승/패 1 증가(나가리·관전·빠진 판 제외)
-    if not FSpectator then
+  // 내 프로필 전적(DB 영구 누적) — 사람이 이번 판에 실제로 참가했을 때만 승/패/무를,
+  // 그리고 이번 정산으로 새로 오링된 상대 수만큼 '오링시킴'을 반영한다(관전 제외).
+  // NewlyBrokeCount 는 설정상 ActiveOpponentSeats 만 세므로 사람 자신은 절대 포함되지 않는다
+  // (사람 오링은 타이틀로 나가며 GameOverQuit 에서 '오링됨'으로 집계).
+  if not FSpectator then
+  begin
+    var LHumanPlayed := False;
+    for var I := 0 to FGame.PlayerCount - 1 do
     begin
-      var LHumanPlayed := False;
-      for var LSeat in LOut.ParticipantSeats do
+      if LInput.GameToPhysical[I] = Ord(spBottom) then
       begin
-        if LSeat = Ord(spBottom) then
-        begin
-          LHumanPlayed := True;
-        end;
+        LHumanPlayed := True;
       end;
+    end;
 
-      if LHumanPlayed then
+    var LWinsD := 0;
+    var LLossD := 0;
+    var LNagariD := 0;
+    if LHumanPlayed then
+    begin
+      if LOut.WinnerSeat = Ord(spBottom) then
       begin
-        if LOut.WinnerSeat = Ord(spBottom) then
-        begin
-          Inc(FConfig.Wins);
-        end
-        else
-        begin
-          Inc(FConfig.Losses);
-        end;
-
-        SaveSettings;
+        LWinsD := 1;
+      end
+      else
+      if LOut.WinnerSeat >= 0 then
+      begin
+        LLossD := 1;
+      end
+      else
+      begin
+        LNagariD := 1;
       end;
+    end;
+
+    if (LWinsD > 0) or (LLossD > 0) or (LNagariD > 0) or (LOut.NewlyBrokeCount > 0) then
+    begin
+      BumpProfileStats(LWinsD, LLossD, LNagariD, 0, 0, LOut.NewlyBrokeCount, 0);
     end;
   end;
 
@@ -2508,8 +2535,6 @@ begin
     // 자동 진행은 이번 판 한정 — 이 판이 사람 턴 중 자동으로 마무리됐더라도 여기서 반드시 꺼야
     // 게임종료 팝업의 버튼 클릭이 위쪽 자동진행 클릭 무시 가드에 막히지 않는다
     FAutoPlay := False;
-    // 게임이 끝난 채로 앱이 닫혀도 다음 실행이 끝난 판을 이어서 하기로 열지 않도록 즉시 정리
-    TGostopSaveGame.Delete;
 
     // 정산창은 마지막 턴의 연출(특수 상황 배너·판 흔들림)이 다 끝난 뒤에 띄운다.
     // 바로 띄우면 아직 큐에 남은 배너가 정산창 위에 겹쳐 보인다.
@@ -2586,10 +2611,7 @@ begin
 
   MaybeShowSpeech;
 
-  if CanSaveGame then
-  begin
-    SaveCurrentGame;
-  end;
+  // 중간재개(진행 중 게임 저장)는 제거됨 — 이어하기는 '직전 완료 판 매치 설정'만 재개한다(판 종료 시 스냅샷 저장).
 
   Repaint;
   if Assigned(FOnStateChanged) then
@@ -3327,7 +3349,7 @@ begin
   LModel.Wins := FConfig.Wins;
   LModel.Losses := FConfig.Losses;
   LModel.WinRate := FConfig.WinRate;
-  LModel.Deaths := FConfig.RefillCount;
+  LModel.Deaths := FProfile.Deaths4p;   // '죽음' = 4인에서 죽은 횟수(오링됨과 별개)
   LModel.GwangSales := FConfig.GwangSaleCount;
   // 호버 판정용 입력 가능 상태(IsHot 과 동일 조건 — 애니 중이면 호버 끔)
   LModel.InputEnabled := (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing);
@@ -3415,6 +3437,55 @@ begin
   LUI.Muted := TGostopAudio.Instance.Muted;
 
   TSettingsStore.Save(FConfig, LUI);
+end;
+
+// 프로필(DB) — FProfile이 권위, 아래로 기존 런타임 필드에 미러 동기화(기존 코드 무수정 유지).
+function TGostopBoard.GetHasProfile: Boolean;
+begin
+  Result := FProfile.IsSet;
+end;
+
+procedure TGostopBoard.SyncProfileToRuntime;
+begin
+  if FProfile.AvatarIndex >= 0 then
+  begin
+    FHumanAvatarIdx := FProfile.AvatarIndex;
+  end;
+
+  FConfig.Nickname := FProfile.Nickname;
+  FConfig.Wins := FProfile.Wins;
+  FConfig.Losses := FProfile.Losses;
+  FConfig.KillCount := FProfile.Kills;
+  FConfig.RefillCount := FProfile.Refills;
+  FConfig.GwangSaleCount := FProfile.GwangSales;
+end;
+
+procedure TGostopBoard.LoadProfileFromDb;
+begin
+  if TGostopData.IsOpen then
+  begin
+    FProfile := TGostopData.LoadProfile;
+    SyncProfileToRuntime;
+  end;
+end;
+
+// 사람(하단) 프로필 전적을 DB에 누적하고 런타임 미러(FProfile·FConfig)를 즉시 갱신한다.
+// 판 종료·광팔기·죽음·오링 시점에서 호출한다(관전 판정은 호출부 몫).
+procedure TGostopBoard.BumpProfileStats(const AWins, ALosses, ANagaris, ADeaths4p, AGwangSales, AKills, ARefills: Integer);
+begin
+  if not TGostopData.IsOpen then
+  begin
+    Exit;
+  end;
+
+  TGostopData.BumpStats(AWins, ALosses, ANagaris, ADeaths4p, AGwangSales, AKills, ARefills);
+  LoadProfileFromDb;   // 도넛·컨트롤바 통계가 곧바로 최신값을 읽도록 미러 재적재
+end;
+
+procedure TGostopBoard.ReloadProfile;
+begin
+  LoadProfileFromDb;
+  Repaint;
 end;
 
 // 설정을 반영한 점수 옵션
@@ -3938,21 +4009,23 @@ begin
     False, 1, [], TTextAlign.Center, TTextAlign.Center);
   DrawLabel(RectF(0, Height * 0.40 + 74, Width, Height * 0.40 + 100), '- 둘 부터 넷 까지. 정통 고스톱 -', $FFD8E0D0, 15);
 
-  // 메뉴 버튼: 1행=이어하기·새게임·끝내기, 2행=프로그램정보(가운데)
+  // 메뉴 버튼: 1행=이어하기·새게임·끝내기, 2행=프로필 설정·프로그램정보
+  // 프로필 미설정이면 새게임·이어하기 비활성(프로필을 먼저 설정해야 게임 가능).
   var LBW := 170.0;
   var LBH := 56.0;
   var LGap := 24.0;
   var LRowGap := 16.0;
   var LBY := Height * 0.62;
   var LBY2 := LBY + LBH + LRowGap;
-  var LHasSave := TGostopSaveGame.Exists;
+  var LProfileSet := HasProfile;
 
   FBtnMenuContinue := DrawStdButton(RectF(LMidX - LBW * 1.5 - LGap, LBY, LMidX - LBW * 0.5 - LGap, LBY + LBH),
-    '이어하기', dbkAccent, LHasSave or CanResumeMatch, 19);
-  FBtnMenuNew := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY, LMidX + LBW * 0.5, LBY + LBH), '새게임', dbkPrimary, True, 19);
+    '이어하기', dbkAccent, LProfileSet and CanResumeMatch, 19);
+  FBtnMenuNew := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY, LMidX + LBW * 0.5, LBY + LBH), '새게임', dbkPrimary, LProfileSet, 19);
   FBtnMenuExit := DrawStdButton(RectF(LMidX + LBW * 0.5 + LGap, LBY, LMidX + LBW * 1.5 + LGap, LBY + LBH), '끝내기', dbkDanger, True, 19);
 
-  FBtnMenuInfo := DrawStdButton(RectF(LMidX - LBW * 0.5, LBY2, LMidX + LBW * 0.5, LBY2 + LBH), '프로그램정보', dbkNeutral, True, 16);
+  FBtnMenuProfile := DrawStdButton(RectF(LMidX - LBW - LGap * 0.5, LBY2, LMidX - LGap * 0.5, LBY2 + LBH), '프로필 설정', dbkPrimary, True, 16);
+  FBtnMenuInfo := DrawStdButton(RectF(LMidX + LGap * 0.5, LBY2, LMidX + LBW + LGap * 0.5, LBY2 + LBH), '프로그램정보', dbkNeutral, True, 16);
 end;
 
 // 타이틀 화면 '프로그램정보' 버튼의 오버레이 다이얼로그: 버전 + 오픈소스 출처 + 저작권
@@ -4305,9 +4378,18 @@ begin
   var LRegion := CommonAreaRect;   // 사람(P3) 위까지 확장된 공동영역
   var LOrder := SortedIndices(AFloor);
 
-  // 오른쪽 뒷패 공간 확보(스톡 있을 때만) — 바닥패는 그 왼쪽 영역에 가로 중앙 배치
+  // 오른쪽 뒷패 공간 확보(스톡 있을 때만) — 바닥패는 그 왼쪽 영역에 가로 중앙 배치.
+  // 4인 협상 전 딜 단계는 아직 FGame(RState)이 없으므로 뒷패가 있다고 보고 공간을 확보한다
+  // (플레이 배치와 동일하게 맞춰 딜 카드가 실제 착지 위치로 날아가도록). RState nil 역참조 방지.
+  var LState := RState;
+  var LHasStock := True;
+  if Assigned(LState) then
+  begin
+    LHasStock := LState.Stock.Count > 0;
+  end;
+
   var LDeckReserve := 0.0;
-  if RState.Stock.Count > 0 then
+  if LHasStock then
   begin
     LDeckReserve := CS.Width + 24;
   end;
@@ -4631,12 +4713,16 @@ begin
   end;
 
   // 휴먼이 오링된 채로 나가는 경우: 대기실(타이틀)로 나가며 시드머니를 리필하고
-  // 그 사실을 개인 이력에 기록(오링된 상대 캐릭터 교체는 AI 쪽 별도 로직이라 여기선 상관없음)
+  // '오링됨' 1회 + 파산 이력(향후 랭킹·분석용)을 DB에 기록한다.
   if (not FSpectator) and (FLedger.IsBroke(spBottom)) then
   begin
+    if TGostopData.IsOpen then
+    begin
+      TGostopData.LogBankruptcy(FPlayerCount, FAiSkill, FLedger.Money[spBottom]);
+    end;
+
     FLedger.Money[spBottom] := FConfig.SeedMoney;
-    FConfig.RefillCount := FConfig.RefillCount + 1;
-    SaveSettings;
+    BumpProfileStats(0, 0, 0, 0, 0, 0, 1);   // 오링됨 +1
   end;
 
   ClearGame;
@@ -5900,11 +5986,11 @@ begin
       Exit;
     end;
 
-    // 타이틀로 복귀 — 현재 게임을 중지하고 타이틀로. 저장 파일은 보존해 '이어하기'로 재개 가능
+    // 타이틀로 복귀 — 현재 게임을 중지하고 타이틀로. 매치 스냅샷은 DB에 보존돼 '이어하기'로 재개 가능
     if FHomeRect.Contains(LPoint) then
     begin
       TGostopAudio.Instance.Play('ui_click');
-      ClearGame(False);
+      ClearGame;
       Repaint;
       Exit;
     end;
@@ -6110,26 +6196,31 @@ end;
 
 procedure TGostopBoard.MouseDownTitleButtons(const LPoint: TPointF);
 begin
-  if FBtnMenuContinue.Contains(LPoint) and TGostopSaveGame.Exists then
+  // 프로필 미설정이면 새게임·이어하기는 비활성 — 클릭 무시(버튼도 회색으로 그려짐)
+  if FBtnMenuProfile.Contains(LPoint) then
   begin
+    TGostopAudio.Instance.Play('ui_click');
+    if Assigned(FOnEditProfile) then
+    begin
+      FOnEditProfile(Self);
+    end;
+
+    Exit;
+  end;
+
+  if FBtnMenuContinue.Contains(LPoint) and HasProfile and CanResumeMatch then
+  begin
+    // 이어하기: 직전에 끝낸 매치 설정(인원·난이도·머니·전적)을 DB 스냅샷에서 읽어
+    // 새 대전 설정 없이 같은 게임모드로 바로 다음 판을 시작한다.
     TGostopAudio.Instance.Play('ui_click');
     if not LoadSavedGame then
     begin
-      FStatus := '저장된 게임을 불러오지 못했습니다';
+      FStatus := '이어할 게임 정보를 불러오지 못했습니다';
       Repaint;
     end;
   end
   else
-  if FBtnMenuContinue.Contains(LPoint) and CanResumeMatch then
-  begin
-    // 중단된 대국 저장은 없지만, 직전에 끝낸 매치가 오링 없이 남아 있는 경우 —
-    // 새 대전 설정 없이 같은 게임모드로 머니·전적을 유지한 채 바로 다음 판 시작
-    TGostopAudio.Instance.Play('ui_click');
-    LoadAvatarPool;
-    BeginSeatReplacement(spTop);
-  end
-  else
-  if FBtnMenuNew.Contains(LPoint) then
+  if FBtnMenuNew.Contains(LPoint) and HasProfile then
   begin
     TGostopAudio.Instance.Play('ui_click');
     // 인원수 기본값: 직전 매치 인원(있으면) 유지, 없으면 3인

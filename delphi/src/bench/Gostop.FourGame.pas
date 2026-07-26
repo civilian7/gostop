@@ -159,8 +159,8 @@ begin
     Result.Net[S] := 0;
   end;
 
-  // 1) 4인 딜(덱은 호출자가 셔플해 전달)
-  var LTable := TDealer.Deal(ADeck, TDealConfig.Custom(4, 7, 6));
+  // 1) 4인 딜(덱은 호출자가 셔플해 전달). 논리 좌석 0=선이라 첫 카드는 그 다음(P2)이 받는다
+  var LTable := TDealer.Deal(ADeck, TDealConfig.ForPlayers(4), 0);
   try
     // 2) 광팔기 협상
     var LRound := TFourPlayer.Resolve(LTable, ADecisions.P2GiveUp, ADecisions.P3GiveUp, ADecisions.P4Sell,

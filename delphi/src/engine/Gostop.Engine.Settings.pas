@@ -201,28 +201,17 @@ end;
 
 procedure TGameConfig.LoadFrom(const AIni: TIniFile);
 begin
-  // 게임 룰(피박/광박/멍박/고박/역고/보너스패/말풍선)은 표준 룰로 고정 — 더 이상 사용자 설정이 아니므로
-  // INI에서 읽지 않는다(Reset의 기본값 True 를 그대로 유지). MoneyPerPoint(AiSkill 자동 유도)·SeedMoney
-  // (시스템 고정값)도 동일하게 INI 무시.
+  // 게임 룰(피박/광박/멍박/고박/역고/보너스패/말풍선)은 표준 룰로 고정 — INI에서 읽지 않는다(Reset 기본값 유지).
+  // 닉네임·전적(Nickname·KillCount·RefillCount·Wins·Losses·GwangSaleCount)은 이제 SQLite(Gostop.Data)가 소유하므로
+  // INI에서 읽지 않는다 — 보드가 프로필(TProfileData)에서 이 필드들을 런타임 미러로 채운다.
+  // MoneyPerPoint(AiSkill 자동 유도)·SeedMoney(시스템 고정)도 INI 무시. INI는 AiSkill(게임 레벨)만 담는다.
   AiSkill := AIni.ReadInteger('Rules', 'AiSkill', AiSkill);
-  Nickname := AIni.ReadString('Player', 'Nickname', Nickname);
-  KillCount := AIni.ReadInteger('Player', 'KillCount', KillCount);
-  RefillCount := AIni.ReadInteger('Player', 'RefillCount', RefillCount);
-  Wins := AIni.ReadInteger('Player', 'Wins', Wins);
-  Losses := AIni.ReadInteger('Player', 'Losses', Losses);
-  GwangSaleCount := AIni.ReadInteger('Player', 'GwangSaleCount', GwangSaleCount);
 end;
 
 procedure TGameConfig.SaveTo(const AIni: TIniFile);
 begin
-  // 룰은 표준 고정이라 저장하지 않는다(위 LoadFrom 참조).
+  // 룰·전적·닉네임은 INI에 저장하지 않는다(위 LoadFrom 참조 — 전적/닉네임은 DB 소유). INI엔 AiSkill만.
   AIni.WriteInteger('Rules', 'AiSkill', AiSkill);
-  AIni.WriteString('Player', 'Nickname', Nickname);
-  AIni.WriteInteger('Player', 'KillCount', KillCount);
-  AIni.WriteInteger('Player', 'RefillCount', RefillCount);
-  AIni.WriteInteger('Player', 'Wins', Wins);
-  AIni.WriteInteger('Player', 'Losses', Losses);
-  AIni.WriteInteger('Player', 'GwangSaleCount', GwangSaleCount);
 end;
 {$ENDREGION}
 

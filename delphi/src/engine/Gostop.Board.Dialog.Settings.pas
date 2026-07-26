@@ -76,8 +76,8 @@ const
 {$REGION 'TSettingsDialog'}
 function TSettingsDialog.PanelHeight: Single;
 begin
-  // 인원수·난이도 카드 2행 + 정사각형 아바타 카드 1행 + 제목·버튼
-  Result := DIALOG_TITLE_H + 2 * CARD_ROW_H + AV_CARD_SZ + CARD_GAP * 2 + 88;
+  // 인원수·난이도 카드 2행 + 제목·버튼 (아바타는 프로필에서 고르므로 새게임엔 없음)
+  Result := DIALOG_TITLE_H + 2 * CARD_ROW_H + CARD_GAP + 88;
 end;
 
 procedure TSettingsDialog.Present(const AModel: TSettingsModel);
@@ -158,19 +158,8 @@ begin
       FModel.SkillValues[LSeg] = FModel.CurSkill(), IsHot(LSegRect), IsPressed(LSegRect));
   end;
 
-  // 아바타 카드(정사각형, 클릭 → 피커). 현재 내 아바타를 크게, 캡션 '변경', 선택 스타일 강조
-  var LAvY := LCardY + CARD_ROW_H + CARD_GAP;
-  var LAvL := (APanel.Left + APanel.Right) / 2 - AV_CARD_SZ / 2;
-  FAvatarRect := RectF(LAvL, LAvY, LAvL + AV_CARD_SZ, LAvY + AV_CARD_SZ);
-
-  var LMyAvBmp: TBitmap := nil;
-  var LAvIdx := FModel.CurAvatarIdx();
-  if Assigned(FModel.AvatarPool) and (LAvIdx >= 0) and (LAvIdx < FModel.AvatarPool.Count) then
-  begin
-    LMyAvBmp := FModel.AvatarPool[LAvIdx];
-  end;
-
-  TSelectCardRender.Avatar(ACanvas, FAvatarRect, LMyAvBmp, '변경', True, IsHot(FAvatarRect), IsPressed(FAvatarRect));
+  // 아바타 선택은 새게임에서 제거됨(프로필에서 한 번만 고른다) — 아바타 '변경' 카드 미표시.
+  FAvatarRect := TRectF.Empty;
 
   // [취소]/[다음] 위치 갱신(패널 하단 중앙)
   var LCX := (APanel.Left + APanel.Right) / 2;
@@ -211,13 +200,6 @@ begin
     end;
   end;
 
-  if FAvatarRect.Contains(LPt) then
-  begin
-    if Assigned(FModel.OnAvatarClick) then
-    begin
-      FModel.OnAvatarClick();
-    end;
-  end;
 end;
 {$ENDREGION}
 

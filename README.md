@@ -56,26 +56,35 @@ AI의 발전 속도를 보면, 머지않은 미래엔 "고스톱 게임 만들�
 ## 빌드
 
 - Delphi 13 (RAD Studio 37.0), 타깃 Win64
-- `powershell -ExecutionPolicy Bypass -File build.ps1` → `bin\Gostop.exe` (+ `bin\assets`, `bin\help` 동기화)
+- `powershell -ExecutionPolicy Bypass -File delphi\build.ps1` → `delphi\bin\Gostop.exe` (+ `bin\assets`, `bin\help` 동기화)
 - 코어 룰/점수 엔진(`Gostop.Cards` · `Gostop.Deck` · `Gostop.Score` · `Gostop.Play` 등)은 FMX 의존 없이 `dcc64`로 단독 컴파일·검증 가능
 
 ## 구조
 
+에셋 · 규칙 문서 · 도움말은 **구현 언어와 무관한 공용 자산**이라 리포 루트에 두고, 구현별 코드는 언어 폴더 아래에 둔다.
+
 ```
-src/
-  Gostop.dpr, Main.pas/.fmx     실행 진입점(폼은 보드 컨트롤에 위임)
-  engine/                       게임 엔진 + UI 전체
-    Gostop.Cards / Deck / Deal    카드 모델 · 셔플 · 딜링
-    Gostop.Score / Play           족보 점수 · 턴 엔진(전체 룰)
-    Gostop.AI                     능력치 기반 몬테카를로 AI
-    Gostop.FourPlayer / FourGame  4인 광팔기 모드
-    Gostop.Characters             캐릭터 페르소나 · 대사
-    Gostop.Board.pas              메인 UI(렌더 · 입력 · 애니메이션)
-    Gostop.SaveGame / Settings    저장 · 설정(gostop.ini)
-    Gostop.Audio                  효과음 재생
-assets/                        화투 이미지 · 아바타 · 오디오
-docs/                          규칙 정본 · 가이드 · 사용설명서
-help/                          앱이 여는 도움말 문서(build 시 bin\help 로 동기화)
+assets/                          화투 이미지 · 아바타 · 오디오 (공용)
+docs/                            규칙 정본 · 가이드 · 설계 문서 (공용)
+help/                            앱이 여는 도움말 문서 (공용, 빌드 시 bin\help 로 동기화)
+scripts/                         에셋 파이프라인 (공용)
+
+delphi/                          Delphi(FMX) 구현
+  build.ps1, build-sim.ps1       앱 · 시뮬레이터 빌드
+  records/                       리플레이 픽스처(.rec)
+  lib/dll/                       네이티브 런타임(sqlite3.dll)
+  src/
+    Gostop.dpr, Main.pas/.fmx    실행 진입점(폼은 보드 컨트롤에 위임)
+    engine/                      게임 엔진 + UI 전체
+      Gostop.Cards / Deck / Deal   카드 모델 · 셔플 · 딜링
+      Gostop.Score / Play          족보 점수 · 턴 엔진(전체 룰)
+      Gostop.AI                    능력치 기반 몬테카를로 AI
+      Gostop.FourPlayer / FourGame 4인 광팔기 모드
+      Gostop.Characters            캐릭터 페르소나 · 대사
+      Gostop.Board.pas             메인 UI(렌더 · 입력 · 애니메이션)
+      Gostop.Data / Settings       저장 · 설정(gostop.ini · SQLite)
+      Gostop.Audio                 효과음 재생
+    bench/                       시뮬레이터 · 벤치마크
 ```
 
 ## 라이선스

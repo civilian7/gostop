@@ -7,7 +7,7 @@
 ## 파일 규격 (필수)
 - **WAV, 44.1kHz / 16bit / 스테레오** — `TGostopAudio`(waveOut 8채널)가 이 포맷만 재생.
 - 효과음 0.2~1.5초, 대사 1~3초 권장. 위치: `assets/audio/` (대사는 `assets/audio/voice/avatar_NN/`).
-- 리소스 추가·변경 후 **build.ps1 실행**(→ `bin\assets` 동기화).
+- 리소스 추가·변경 후 **delphi\build.ps1 실행**(→ `delphi\bin\assets` 동기화).
 
 ## 제작 도구
 - **효과음(text-to-SFX)**: ElevenLabs Sound Effects, Stability Stable Audio — 아래 영문 프롬프트 사용. 무료 대안: freesound.org(CC0 검색).
@@ -255,4 +255,4 @@
 
 1. **효과음**: 프롬프트로 생성 → WAV(44.1k/16bit/스테레오) 변환 → `assets/audio/` 저장(기존 파일명 유지 시 코드 수정 불필요, 신규는 `TGostopAudio.Play('이름')` 배선 추가).
 2. **대사**: TTS로 생성 → `assets/audio/voice/avatar_NN/<슬롯>.wav` → **보이스 재생 트리거는 미구현**(로드맵: `characters.md` §5) — 구현 시 `OnEvent`에서 화자 캐릭터의 슬롯 파일 재생.
-3. `build.ps1` 실행(→ `bin\assets` 동기화).
+3. `delphi\build.ps1` 실행(→ `delphi\bin\assets` 동기화).

@@ -1,7 +1,7 @@
 # AI 몬테카를로 수읽기 상세
 
 `docs/ai-opponent.md`가 AI 전체 구조를 다룬다면, 이 문서는 그중 능력치가 높을 때 켜지는
-**결정화 몬테카를로 수읽기**(`src/engine/Gostop.AI.pas`의 `Determinize`/`RolloutStep`/`RunToTerminal`/
+**결정화 몬테카를로 수읽기**(`delphi/src/engine/Gostop.AI.pas`의 `Determinize`/`RolloutStep`/`RunToTerminal`/
 `OutcomeFromEngine`)만 깊게 파고든다. 엔진과 어긋나면 코드가 아니라 문서를 의심할 것.
 
 ---
@@ -176,11 +176,11 @@ function TAiPlayer.Determinize(const AReal: TGameState; const ASelfIndex: Intege
 
 | 내용 | 파일 · 함수 |
 |------|-------------|
-| 결정화 | `src/engine/Gostop.AI.pas` → `TAiPlayer.Determinize` |
+| 결정화 | `delphi/src/engine/Gostop.AI.pas` → `TAiPlayer.Determinize` |
 | 롤아웃 한 스텝 / 끝까지 진행 | `TAiPlayer.RolloutStep` / `TAiPlayer.RunToTerminal` |
 | 결과(순손익) 산출 | `TAiPlayer.OutcomeFromEngine` |
 | 카드 내기에서 호출 | `TAiPlayer.DoPlay` |
 | 고/스톱 판단에서 호출 | `TAiPlayer.DoGoStop` |
-| 실제 정산 로직(몬테카를로가 재사용) | `src/engine/Gostop.Score.pas` → `TScorer.Settle` |
+| 실제 정산 로직(몬테카를로가 재사용) | `delphi/src/engine/Gostop.Score.pas` → `TScorer.Settle` |
 
 관련 문서: [`docs/ai-opponent.md`](ai-opponent.md)(AI 전체 개요), [`docs/game-rules.md`](game-rules.md)(정산 규칙 정본)

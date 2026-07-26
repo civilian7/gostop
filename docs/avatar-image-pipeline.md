@@ -122,13 +122,13 @@ grid.save(r"C:\scratch\grid_normal.png")
 4. `Gostop.Board.pas`의 `LoadAvatarPool`이 `assets\avatars`의 `avatar_*.png`를 정렬해
    로드하고, **같은 인덱스로** `characters.json`의 상태 이미지 경로를 찾아 나란히 로드한다
    (파일 순서 = JSON 인덱스 순서라는 프로젝트 불변식 유지 필수 — `docs/characters.md` §1 참조).
-5. `build.ps1` 실행(→ `bin\assets` 동기화 필수, `.png`는 robocopy 대상에서 제외되지 않음).
+5. `delphi\build.ps1` 실행(→ `delphi\bin\assets` 동기화 필수, `.png`는 robocopy 대상에서 제외되지 않음).
 
 **캐릭터 1명의 사진만 교체**할 때(격자 시트 없이 사진 한 장만 있는 경우):
 
 1. `python scripts/avatar_bg_remove.py single <새 사진> assets/avatars/avatar_NN.png` 실행
    (상태별로도 동일하게 `assets/avatars/states/avatar_NN_{cheer,sad,angry}.png`).
-2. `build.ps1` 실행.
+2. `delphi\build.ps1` 실행.
 
 ---
 
@@ -153,5 +153,5 @@ grid.save(r"C:\scratch\grid_normal.png")
   `diff_*.png`를 정렬 로드)을 신설해 20인 로스터용 `FAvatarPool`과 완전히 분리 —
   `DrawAvatarCard`도 아바타 풀 인덱스 대신 `TBitmap`을 직접 받도록 해 특정 풀에
   종속되지 않게 했다.
-- `build.ps1`은 `assets/avatars` 하위 폴더를 `raw`만 제외하고 전부 복사하므로,
-  `difficulty` 폴더는 별도 설정 없이 자동으로 `bin\assets`에 배포된다.
+- `delphi\build.ps1`은 `assets/avatars` 하위 폴더를 `raw`만 제외하고 전부 복사하므로,
+  `difficulty` 폴더는 별도 설정 없이 자동으로 `delphi\bin\assets`에 배포된다.

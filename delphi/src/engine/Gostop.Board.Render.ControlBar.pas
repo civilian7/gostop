@@ -23,7 +23,7 @@ type
     Wins: Integer;          // 총 승
     Losses: Integer;        // 총 패
     WinRate: Integer;       // 승률(%)
-    Deaths: Integer;        // 죽은 횟수(내가 오링된 누적)
+    Deaths: Integer;        // 죽은 횟수(4인에서 죽어 빠진 누적, 오링됨과 별개)
     GwangSales: Integer;    // 광판 횟수(내가 광을 판 누적)
     Spectator: Boolean;     // 관전 모드(관전 뱃지 표시)
     LevelText: string;      // 게임레벨 뱃지 문자열(난이도 라벨 또는 'Lv.N')

@@ -52,6 +52,7 @@ type
     class function UserVersion: Integer; static;
     class procedure EnsureSchema; static;
     class procedure MigrateFromIni; static;
+    class procedure MigrateSchema; static;
   public
     /// <summary>DB 파일을 열고 스키마 생성 + 최초 1회 ini 전적 이관을 수행한다.</summary>
     class procedure Open(const APath: string); static;
@@ -88,6 +89,7 @@ uses
 
 const
   SQLITE_TRANSIENT_PTR = Pointer(-1);   // 바인드 시 SQLite가 즉시 복사하도록
+  DB_VERSION = 2;                       // 현재 DB 스키마 버전
 
 {$REGION 'TProfileData'}
 function TProfileData.IsSet: Boolean;
@@ -283,6 +285,52 @@ begin
   ExecSql('PRAGMA user_version = 1');
 end;
 
+class procedure TGostopData.MigrateSchema;
+begin
+  // 난이도별 올인 횟수 컬럼 추가(user_version < 2 → 2)
+  if UserVersion < 2 then
+  begin
+    // 각 컬럼 추가 시도. 이미 존재하면(기존 DB에서 EnsureSchema 후) 무시.
+    try
+      ExecSql('ALTER TABLE profile ADD COLUMN all_in_count_easy INTEGER NOT NULL DEFAULT 0');
+    except
+      on E: Exception do
+      begin
+        if not E.Message.Contains('duplicate column') then
+        begin
+          raise;
+        end;
+      end;
+    end;
+
+    try
+      ExecSql('ALTER TABLE profile ADD COLUMN all_in_count_normal INTEGER NOT NULL DEFAULT 0');
+    except
+      on E: Exception do
+      begin
+        if not E.Message.Contains('duplicate column') then
+        begin
+          raise;
+        end;
+      end;
+    end;
+
+    try
+      ExecSql('ALTER TABLE profile ADD COLUMN all_in_count_hard INTEGER NOT NULL DEFAULT 0');
+    except
+      on E: Exception do
+      begin
+        if not E.Message.Contains('duplicate column') then
+        begin
+          raise;
+        end;
+      end;
+    end;
+
+    ExecSql('PRAGMA user_version = 2');
+  end;
+end;
+
 class procedure TGostopData.Open(const APath: string);
 begin
   if FDb <> nil then
@@ -312,6 +360,11 @@ begin
   if UserVersion < 1 then
   begin
     MigrateFromIni;
+  end;
+
+  if UserVersion < 2 then
+  begin
+    MigrateSchema;
   end;
 end;
 

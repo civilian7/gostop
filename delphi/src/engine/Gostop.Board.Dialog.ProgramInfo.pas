@@ -57,7 +57,7 @@ procedure TProgramInfoDialog.DrawContent(const ACanvas: TCanvas; const APanel: T
 begin
   var LY := APanel.Top + 76;
 
-  ACanvas.DrawLabel(RectF(APanel.Left, LY, APanel.Right, LY + 28), '루미고스톱 v1.0.3', TAlphaColors.Gold, 18);
+  ACanvas.DrawLabel(RectF(APanel.Left, LY, APanel.Right, LY + 28), '루미고스톱 v1.0.4', TAlphaColors.Gold, 18);
   LY := LY + 40;
 
   ACanvas.Fill.Kind := TBrushKind.Solid;

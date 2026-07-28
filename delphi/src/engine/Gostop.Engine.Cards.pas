@@ -82,6 +82,13 @@ type
     class function Bonus: TArray<THwatuCard>; static;
   end;
 
+  /// <summary>훈장(메달) 타입 분류.</summary>
+  TBadgeMedalType = (
+    bmtBronze,  // 동메달 (초급 올인)
+    bmtSilver,  // 은메달 (중급 올인)
+    bmtGold     // 금메달 (고급 올인)
+  );
+
   /// <summary>화투/고스톱 도메인 공통 베이스 예외.</summary>
   EHwatuError = class(Exception);
 

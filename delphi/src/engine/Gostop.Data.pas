@@ -24,6 +24,9 @@ type
     GwangSales: Integer;
     Kills: Integer;
     Refills: Integer;
+    AllInCountEasy: Integer;    // 초급 올인 횟수
+    AllInCountNormal: Integer;  // 중급 올인 횟수
+    AllInCountHard: Integer;    // 고급 올인 횟수
 
     /// <summary>프로필이 설정됐는가(아바타를 골랐는가).</summary>
     function IsSet: Boolean;
@@ -191,16 +194,19 @@ begin
   ExecSql(
     '''
     CREATE TABLE IF NOT EXISTS profile (
-      id           INTEGER PRIMARY KEY CHECK (id = 1),
-      nickname     TEXT    NOT NULL DEFAULT '나',
-      avatar_index INTEGER NOT NULL DEFAULT -1,
-      wins         INTEGER NOT NULL DEFAULT 0,
-      losses       INTEGER NOT NULL DEFAULT 0,
-      nagaris      INTEGER NOT NULL DEFAULT 0,
-      deaths_4p    INTEGER NOT NULL DEFAULT 0,
-      gwang_sales  INTEGER NOT NULL DEFAULT 0,
-      kills        INTEGER NOT NULL DEFAULT 0,
-      refills      INTEGER NOT NULL DEFAULT 0
+      id                  INTEGER PRIMARY KEY CHECK (id = 1),
+      nickname            TEXT    NOT NULL DEFAULT '나',
+      avatar_index        INTEGER NOT NULL DEFAULT -1,
+      wins                INTEGER NOT NULL DEFAULT 0,
+      losses              INTEGER NOT NULL DEFAULT 0,
+      nagaris             INTEGER NOT NULL DEFAULT 0,
+      deaths_4p           INTEGER NOT NULL DEFAULT 0,
+      gwang_sales         INTEGER NOT NULL DEFAULT 0,
+      kills               INTEGER NOT NULL DEFAULT 0,
+      refills             INTEGER NOT NULL DEFAULT 0,
+      all_in_count_easy   INTEGER NOT NULL DEFAULT 0,
+      all_in_count_normal INTEGER NOT NULL DEFAULT 0,
+      all_in_count_hard   INTEGER NOT NULL DEFAULT 0
     )
     ''');
 
@@ -330,7 +336,7 @@ begin
   Result.AvatarIndex := -1;
 
   var LStmt := Prepare(
-    'SELECT nickname, avatar_index, wins, losses, nagaris, deaths_4p, gwang_sales, kills, refills FROM profile WHERE id=1');
+    'SELECT nickname, avatar_index, wins, losses, nagaris, deaths_4p, gwang_sales, kills, refills, all_in_count_easy, all_in_count_normal, all_in_count_hard FROM profile WHERE id=1');
   try
     if sqlite3_step(LStmt) = SQLITE_ROW then
     begin
@@ -343,6 +349,9 @@ begin
       Result.GwangSales := sqlite3_column_int(LStmt, 6);
       Result.Kills := sqlite3_column_int(LStmt, 7);
       Result.Refills := sqlite3_column_int(LStmt, 8);
+      Result.AllInCountEasy := sqlite3_column_int(LStmt, 9);
+      Result.AllInCountNormal := sqlite3_column_int(LStmt, 10);
+      Result.AllInCountHard := sqlite3_column_int(LStmt, 11);
     end;
   finally
     sqlite3_finalize(LStmt);

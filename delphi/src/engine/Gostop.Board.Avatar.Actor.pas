@@ -12,7 +12,9 @@ uses
   System.SysUtils,
   System.Types,
   FMX.Graphics,
-  Gostop.Board.Animation;
+  Gostop.Board.Animation,
+  Gostop.Engine.Cards,
+  Gostop.Medal.Badge;
 {$ENDREGION}
 
 type
@@ -37,10 +39,12 @@ type
     FHoldGen: Integer;     // 표정 홀드 세대. 새 홀드가 이전 홀드의 원복을 무효화(연속 유발 경합 방지)
     FSpeechText: string;
     FSpeechGen: Integer;   // 말풍선 세대. 위와 동일한 경합 방지
+    FMedalBadge: TMedalBadge;   // 훈장 메달
     // ADoneCallback 을 ASeconds 뒤 실행하는 지연 애니를 매니저에 등록(공용 헬퍼)
     procedure ScheduleDelay(const ASeconds: Single; const ADoneCallback: TProc);
   public
     constructor Create(const AMgr: TAnimationManager);
+    destructor Destroy; override;
     /// <summary>표정을 즉시 AExpr 로 바꾸고 ASeconds 뒤 평상시로 되돌린다(대기는 논블로킹).</summary>
     procedure HoldExpression(const AExpr: TAvatarExpression; const ASeconds: Single);
     /// <summary>표정을 즉시 지정(자동 원복 없음 — 정산 환호/슬픔처럼 다음 상태까지 유지할 때).</summary>
@@ -56,8 +60,15 @@ type
     /// </summary>
     procedure Draw(const ACanvas: TCanvas; const ARect: TRectF;
       const ANormalBmp, AAngryBmp, AFallbackBmp: TBitmap);
+    /// <summary>
+    ///   보유한 메달(개수 1개 이상인 것만)을 아바타 좌하단에 나란히 그린다. 메달 안에는 개수를 표시한다.
+    /// </summary>
+    procedure DrawMedals(const ACanvas: TCanvas; const AAvatarRect: TRectF; const AMedalSize: Single);
+    /// <summary>난이도별 획득 개수를 설정한다(초급=동/중급=은/고급=금).</summary>
+    procedure SetMedalCounts(const ABronze, ASilver, AGold: Integer);
     property Expression: TAvatarExpression read FExpression;
     property SpeechText: string read FSpeechText;
+    property MedalBadge: TMedalBadge read FMedalBadge;
   end;
 
 implementation
@@ -71,6 +82,13 @@ begin
   FHoldGen := 0;
   FSpeechText := '';
   FSpeechGen := 0;
+  FMedalBadge := TMedalBadge.Create;
+end;
+
+destructor TAvatarActor.Destroy;
+begin
+  FMedalBadge.Free;
+  inherited Destroy;
 end;
 
 procedure TAvatarActor.ScheduleDelay(const ASeconds: Single; const ADoneCallback: TProc);
@@ -150,6 +168,22 @@ begin
   if Assigned(LBmp) then
   begin
     ACanvas.DrawBitmap(LBmp, RectF(0, 0, LBmp.Width, LBmp.Height), ARect, 1, False);
+  end;
+end;
+
+procedure TAvatarActor.DrawMedals(const ACanvas: TCanvas; const AAvatarRect: TRectF; const AMedalSize: Single);
+begin
+  if Assigned(FMedalBadge) then
+  begin
+    FMedalBadge.DrawAtBottomLeft(ACanvas, AAvatarRect, AMedalSize);
+  end;
+end;
+
+procedure TAvatarActor.SetMedalCounts(const ABronze, ASilver, AGold: Integer);
+begin
+  if Assigned(FMedalBadge) then
+  begin
+    FMedalBadge.SetCounts(ABronze, ASilver, AGold);
   end;
 end;
 {$ENDREGION}

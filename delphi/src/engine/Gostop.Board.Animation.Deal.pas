@@ -44,14 +44,16 @@ type
   end;
 
   /// <summary>
-  ///   딜(패 돌리기) 연출. Board 가 계산한 착지 정보 배열을 받아, 뒷패 더미에서 한 장씩 각 목적지로
-  ///   ease-out 비행시켜 순서대로 착지시킨다(공개 바닥패는 중간에 앞면으로 플립). 단계형 전체화면.
+  ///   딜(패 돌리기) 연출. Board 가 계산한 착지 정보 배열을 받아, 뒷패 더미에서 각 목적지로
+  ///   ease-out 비행시킨다(공개 바닥패는 중간에 앞면으로 플립). 카드마다 출발 시차(STAGGER)를 두어
+  ///   여러 장이 동시에 겹쳐 날아가는 자연스러운 '패 돌리기' 느낌을 준다(TNagariAnimation과 동일한
+  ///   시차 스냅샷 패턴). 단계형 전체화면.
   /// </summary>
   TDealAnimation = class(TBoardAnimation)
   strict private
     FFlies: TArray<TDealFly>;
-    FLanded: Integer;            // 착지 완료 장수
-    FT: Single;                  // 현재 카드 비행 진행(0~1)
+    FElapsedMs: Single;           // 전체 경과(ms, 배속 반영됨)
+    FLandedSound: TArray<Boolean>; // 카드별 착지음 1회 재생 가드
   public
     constructor Create(const AFlies: TArray<TDealFly>);
     procedure Update(const ADeltaMs: Single); override;
@@ -65,6 +67,10 @@ const
   SHUFFLE_DURATION_SECONDS = 1.1;   // 셔플 연출 총 길이
   SHUFFLE_FLICKER_SECONDS = 0.14;   // 카드 다발 재배치 주기
   SHUFFLE_CARD_COUNT = 12;          // 흩어져 보일 카드 장수
+
+  // 딜 연출 타이밍(ms 단위, 배속은 매니저가 델타에 반영). STAGGER < FLY 이므로 여러 장이 겹쳐 날아간다.
+  DEAL_FLY_MS = 260.0;      // 카드 한 장의 비행 소요 시간
+  DEAL_STAGGER_MS = 110.0;  // 카드마다 출발을 이만큼씩 늦춰 시차를 둔다(겹쳐 날아가는 정도 결정)
 
 {$REGION 'TShuffleAnimation'}
 procedure TShuffleAnimation.Started;
@@ -126,23 +132,29 @@ constructor TDealAnimation.Create(const AFlies: TArray<TDealFly>);
 begin
   inherited Create;
   FFlies := AFlies;
-  FLanded := 0;
-  FT := 0;
+  FElapsedMs := 0;
+  SetLength(FLandedSound, Length(FFlies));
 end;
 
 procedure TDealAnimation.Update(const ADeltaMs: Single);
 begin
-  // 원본: 틱(16ms)마다 진행 0.22×배속. 매니저 ADeltaMs=16×배속이므로 동일하게 환산.
-  FT := FT + 0.22 * ADeltaMs / 16;
-  if FT >= 1 then
+  FElapsedMs := FElapsedMs + ADeltaMs;
+
+  // 각 카드의 착지 시점(출발 시차 + 비행시간)에 착지음을 1회씩 재생
+  for var I := 0 to High(FFlies) do
   begin
-    FT := 0;
-    Inc(FLanded);
-    FHost.PlaySound('card_place');
-    if FLanded >= Length(FFlies) then
+    if (not FLandedSound[I]) and (FElapsedMs >= I * DEAL_STAGGER_MS + DEAL_FLY_MS) then
     begin
-      FDone := True;
+      FLandedSound[I] := True;
+      FHost.PlaySound('card_place');
     end;
+  end;
+
+  // 마지막 카드까지 착지하면 연출 종료
+  var LTotalMs := High(FFlies) * DEAL_STAGGER_MS + DEAL_FLY_MS;
+  if FElapsedMs >= LTotalMs then
+  begin
+    FDone := True;
   end;
 end;
 
@@ -159,22 +171,30 @@ begin
     FHost.DrawCardRotated(LDeckPt.X - I * 2, LDeckPt.Y - I * 2, LCS.Width, LCS.Height, 0, '', True);
   end;
 
-  // 착지한 카드
-  for var I := 0 to FLanded - 1 do
+  // 카드마다 출발 시차를 둔 개별 진행도로 그린다 — 여러 장이 동시에 겹쳐 날아가는 것처럼 보인다.
+  for var I := 0 to High(FFlies) do
   begin
-    var LF := FFlies[I];
-    FHost.DrawCardRotated(LF.Target.X, LF.Target.Y, LCS.Width * LF.Scale, LCS.Height * LF.Scale, LF.Angle,
-      LF.Card.AssetId, not (LF.IsFloor and LF.Reveal));
-  end;
+    var LLocalMs := FElapsedMs - I * DEAL_STAGGER_MS;
+    if LLocalMs <= 0 then
+    begin
+      Continue;   // 아직 출발 전(뒷패 더미 안에 있는 것으로 취급 — 따로 그리지 않음)
+    end;
 
-  // 비행 중 카드(뒷패 → 착지 지점, ease-out. 공개되는 바닥 카드만 중간에 앞면으로 플립)
-  if FLanded <= High(FFlies) then
-  begin
-    var LF := FFlies[FLanded];
-    var LE := 1 - Sqr(1 - FT);
+    var LF := FFlies[I];
+    if LLocalMs >= DEAL_FLY_MS then
+    begin
+      // 착지 완료
+      FHost.DrawCardRotated(LF.Target.X, LF.Target.Y, LCS.Width * LF.Scale, LCS.Height * LF.Scale, LF.Angle,
+        LF.Card.AssetId, not (LF.IsFloor and LF.Reveal));
+      Continue;
+    end;
+
+    // 비행 중(뒷패 → 착지 지점, ease-out). 공개되는 바닥 카드만 중간(50%)에 앞면으로 플립.
+    var LP := LLocalMs / DEAL_FLY_MS;
+    var LE := 1 - Sqr(1 - LP);
     var LX := LDeckPt.X + (LF.Target.X - LDeckPt.X) * LE;
     var LY := LDeckPt.Y + (LF.Target.Y - LDeckPt.Y) * LE;
-    var LBack := (not LF.IsFloor) or (not LF.Reveal) or (FT < 0.5);
+    var LBack := (not LF.IsFloor) or (not LF.Reveal) or (LP < 0.5);
     FHost.DrawCardRotated(LX, LY, LCS.Width * LF.Scale, LCS.Height * LF.Scale, LF.Angle * LE, LF.Card.AssetId, LBack);
   end;
 end;

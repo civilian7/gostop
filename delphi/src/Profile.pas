@@ -42,6 +42,10 @@ type
     FNagaris: Integer;
     FDeaths: Integer;
     FGwangSales: Integer;
+    FKills: Integer;
+    FAllInCountEasy: Integer;    // 초급 올인 = 동메달
+    FAllInCountNormal: Integer;  // 중급 올인 = 은메달
+    FAllInCountHard: Integer;    // 고급 올인 = 금메달
     procedure BuildUI;
     procedure LoadAvatars;
     procedure LayoutAvatars;
@@ -52,6 +56,7 @@ type
     procedure CancelClick(ASender: TObject);
     procedure FormResized(ASender: TObject);
     procedure DonutPaint(ASender: TObject; ACanvas: TCanvas);
+    procedure MedalsPaint(ASender: TObject; ACanvas: TCanvas);
     function  StyledLabel(const AParent: TFmxObject; const AText: string; const ASize: Single;
       const AColor: TAlphaColor; const AAlign: TTextAlign = TTextAlign.Leading): TLabel;
     function  MakeButton(const AParent: TFmxObject; const AText: string; const AFill: TAlphaColor;
@@ -130,7 +135,7 @@ begin
   Fill.Color := TAlphaColors.Null;
   Position := TFormPosition.Designed;
   Width := 546;
-  Height := 700;
+  Height := 800;
   FSelectedIdx := -1;
   FResult := False;
   OnResize := FormResized;
@@ -270,6 +275,26 @@ begin
   FDonut.Margins.Rect := RectF(8, 8, 8, 2);
   FDonut.HitTest := False;
   FDonut.OnPaint := DonutPaint;
+
+  // 메달 섹션 (동/은/금 - 난이도별)
+  var LMedalSection := TRectangle.Create(Self);
+  LMedalSection.Parent := FBg;
+  LMedalSection.Align := TAlignLayout.Bottom;
+  LMedalSection.Height := 90;
+  LMedalSection.Fill.Color := CLR_CARD;
+  LMedalSection.Stroke.Color := TAlphaColor($40E6B84E);
+  LMedalSection.Margins.Rect := RectF(12, 4, 12, 4);
+
+  var LMedalLabel := StyledLabel(LMedalSection, '훈장', 11, TAlphaColor($FFA8B49E), TTextAlign.Leading);
+  LMedalLabel.Align := TAlignLayout.Top;
+  LMedalLabel.Margins.Rect := RectF(8, 4, 0, 0);
+
+  var LMedalPaint := TPaintBox.Create(Self);
+  LMedalPaint.Parent := LMedalSection;
+  LMedalPaint.Align := TAlignLayout.Client;
+  LMedalPaint.Margins.Rect := RectF(8, 16, 8, 4);
+  LMedalPaint.HitTest := False;
+  LMedalPaint.OnPaint := MedalsPaint;
 
   // 하단 버튼
   var LBottom := TLayout.Create(Self);
@@ -415,6 +440,66 @@ begin
   end;
 end;
 
+procedure TfrmProfile.MedalsPaint(ASender: TObject; ACanvas: TCanvas);
+begin
+  // 난이도별 메달 표시 (초급=동, 중급=은, 고급=금)
+  ACanvas.Fill.Kind := TBrushKind.Solid;
+
+  // 동메달 (초급 올인)
+  ACanvas.Font.Size := 18;
+  ACanvas.Font.Style := [TFontStyle.fsBold];
+  ACanvas.Fill.Color := TAlphaColor($FFA0622D);
+  ACanvas.FillEllipse(RectF(4, 6, 28, 30), 1);
+  ACanvas.Stroke.Color := TAlphaColor($FFE6B84E);
+  ACanvas.Stroke.Thickness := 1.5;
+  ACanvas.DrawEllipse(RectF(4, 6, 28, 30), 1);
+  ACanvas.Fill.Color := TAlphaColors.White;
+  ACanvas.FillText(RectF(4, 6, 28, 30), IntToStr(FAllInCountEasy), False, 1, [],
+    TTextAlign.Center, TTextAlign.Center);
+
+  ACanvas.Font.Style := [];
+  ACanvas.Font.Size := 13;
+  ACanvas.Fill.Color := CLR_TEXT;
+  ACanvas.FillText(RectF(36, 8, 120, 28), '초급 올인', False, 1, [],
+    TTextAlign.Leading, TTextAlign.Center);
+
+  // 은메달 (중급 올인)
+  ACanvas.Font.Size := 18;
+  ACanvas.Font.Style := [TFontStyle.fsBold];
+  ACanvas.Fill.Color := TAlphaColor($FFC0C0C0);
+  ACanvas.FillEllipse(RectF(4, 32, 28, 56), 1);
+  ACanvas.Stroke.Color := TAlphaColor($FFE6B84E);
+  ACanvas.Stroke.Thickness := 1.5;
+  ACanvas.DrawEllipse(RectF(4, 32, 28, 56), 1);
+  ACanvas.Fill.Color := TAlphaColor($FF000000);
+  ACanvas.FillText(RectF(4, 32, 28, 56), IntToStr(FAllInCountNormal), False, 1, [],
+    TTextAlign.Center, TTextAlign.Center);
+
+  ACanvas.Font.Style := [];
+  ACanvas.Font.Size := 13;
+  ACanvas.Fill.Color := CLR_TEXT;
+  ACanvas.FillText(RectF(36, 34, 120, 54), '중급 올인', False, 1, [],
+    TTextAlign.Leading, TTextAlign.Center);
+
+  // 금메달 (고급 올인)
+  ACanvas.Font.Size := 18;
+  ACanvas.Font.Style := [TFontStyle.fsBold];
+  ACanvas.Fill.Color := TAlphaColor($FFFFD700);
+  ACanvas.FillEllipse(RectF(4, 58, 28, 82), 1);
+  ACanvas.Stroke.Color := TAlphaColor($FFE6B84E);
+  ACanvas.Stroke.Thickness := 1.5;
+  ACanvas.DrawEllipse(RectF(4, 58, 28, 82), 1);
+  ACanvas.Fill.Color := TAlphaColor($FF1A1A1A);
+  ACanvas.FillText(RectF(4, 58, 28, 82), IntToStr(FAllInCountHard), False, 1, [],
+    TTextAlign.Center, TTextAlign.Center);
+
+  ACanvas.Font.Style := [];
+  ACanvas.Font.Size := 13;
+  ACanvas.Fill.Color := CLR_TEXT;
+  ACanvas.FillText(RectF(36, 60, 120, 80), '고급 올인', False, 1, [],
+    TTextAlign.Leading, TTextAlign.Center);
+end;
+
 procedure TfrmProfile.LoadAvatars;
 begin
   var LDir := TPath.Combine(THwatuAssets.AvatarDir, 'normal');
@@ -516,6 +601,10 @@ begin
   FNagaris := LP.Nagaris;
   FDeaths := LP.Deaths4p;
   FGwangSales := LP.GwangSales;
+  FKills := LP.Kills;
+  FAllInCountEasy := LP.AllInCountEasy;
+  FAllInCountNormal := LP.AllInCountNormal;
+  FAllInCountHard := LP.AllInCountHard;
 
   // 보조 수치(천단위 컴마): 승률(승/(승+패))·오링당함·오링시킴. 광팔기는 도넛 구성비로 이동.
   FAux.Text := Format('승률 %d%%    오링당함 %s    오링시킴 %s',

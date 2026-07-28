@@ -216,6 +216,23 @@ begin
 
   var LCaptured := CardsAdded(ABefore.Player(LActor).Captured, AAfter.Player(LActor).Captured);
 
+  // 손에서 낸 보너스패(조커)는 바닥을 거치지 않고 놓기(1단계)에서 곧장 획득더미로 날아간다 —
+  // 먹기(4단계) 비행 대상에서 미리 빼 같은 카드가 두 번 움직이지 않게 한다
+  for var LPlay in LPlayed do
+  begin
+    if LPlay.Kind = hkBonus then
+    begin
+      for var I := 0 to High(LCaptured) do
+      begin
+        if LCaptured[I].AssetId = LPlay.AssetId then
+        begin
+          Delete(LCaptured, I, 1);
+          Break;
+        end;
+      end;
+    end;
+  end;
+
   // 이번 턴의 대표 특수 이벤트를 정해 둔다(먹기 단계에서 재생). 단일 채널이므로 하나만.
   var LSpecialKind := pekTurnPass;
   var LSpecialPri := 0;
@@ -356,7 +373,7 @@ begin
           LTemp.AddRange(FDisplay.Floor);
           for var LCard in FPlayed do
           begin
-            if not IsCapturedAsset(LCard.AssetId) then
+            if (LCard.Kind <> hkBonus) and (not IsCapturedAsset(LCard.AssetId)) then
             begin
               LTemp.Add(LCard);
             end;
@@ -367,6 +384,12 @@ begin
           for var I := 0 to High(FPlayed) do
           begin
             FFlySources[I] := FPlayedFrom;
+            if FPlayed[I].Kind = hkBonus then
+            begin
+              // 보너스패(조커): 바닥에 놓이지 않고 곧장 내 획득더미로 날아간다
+              FFlyTargets[I] := FTurnHost.CapturedAnchor(FActor);
+            end
+            else
             if IsCapturedAsset(FPlayed[I].AssetId) then
             begin
               var LM := FloorMonthCenter(FPlayed[I].Month);
@@ -563,9 +586,15 @@ begin
   case AStage of
     1:
       begin
-        // 먹는 패는 짝 위에 얹어 대기(FRest), 그냥 놓는 패는 바닥에 안착
+        // 먹는 패는 짝 위에 얹어 대기(FRest), 그냥 놓는 패는 바닥에 안착.
+        // 보너스패(조커)는 획득더미로 직행했으므로 표시 클론에도 바로 획득 반영
         for var I := 0 to High(FPlayed) do
         begin
+          if FPlayed[I].Kind = hkBonus then
+          begin
+            FDisplay.Player(FActor).Captured.Add(FPlayed[I]);
+          end
+          else
           if IsCapturedAsset(FPlayed[I].AssetId) then
           begin
             var LN := Length(FRestCards);

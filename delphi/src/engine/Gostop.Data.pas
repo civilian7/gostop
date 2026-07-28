@@ -8,7 +8,8 @@ interface
 
 {$REGION 'uses'}
 uses
-  System.SysUtils;
+  System.SysUtils,
+  Gostop.Engine.Cards;
 {$ENDREGION}
 
 type
@@ -67,6 +68,10 @@ type
     /// <summary>전적 카운터를 델타만큼 증가시킨다(판 종료 시 1회 호출).</summary>
     class procedure BumpStats(const AWinsDelta, ALossesDelta, ANagarisDelta, ADeaths4pDelta,
       AGwangSalesDelta, AKillsDelta, ARefillsDelta: Integer); static;
+    /// <summary>
+    ///   난이도별 훈장(올인 횟수)을 델타만큼 증가시킨다. 초급=동/중급=은/고급=금 메달에 대응한다.
+    /// </summary>
+    class procedure BumpAllInCount(const AMedalType: TBadgeMedalType; const ADelta: Integer); static;
     /// <summary>내가 오링된 사건을 로그에 남긴다.</summary>
     class procedure LogBankruptcy(const APlayerCount, ASkill, AMoneyBefore: Integer); static;
 
@@ -456,6 +461,19 @@ begin
   finally
     sqlite3_finalize(LStmt);
   end;
+end;
+
+class procedure TGostopData.BumpAllInCount(const AMedalType: TBadgeMedalType; const ADelta: Integer);
+begin
+  var LColumn := 'all_in_count_easy';
+  case AMedalType of
+    bmtSilver:
+      LColumn := 'all_in_count_normal';
+    bmtGold:
+      LColumn := 'all_in_count_hard';
+  end;
+
+  ExecSql(Format('UPDATE profile SET %s = %s + %d WHERE id=1', [LColumn, LColumn, ADelta]));
 end;
 
 class procedure TGostopData.LogBankruptcy(const APlayerCount, ASkill, AMoneyBefore: Integer);

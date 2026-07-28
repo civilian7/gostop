@@ -45,6 +45,7 @@ uses
   Gostop.Board.Animation.Entrance,
   Gostop.Board.Animation.Effects,
   Gostop.Board.Animation.Turn,
+  Gostop.Board.Animation.Medal,
   Gostop.Board.Controller.SeonGiri,
   Gostop.Board.Avatar.Actor,
   Gostop.Board.Avatar.Roster,
@@ -173,6 +174,12 @@ type
     FResultTitle: string;   // 정산창 제목(판돈 배수 안내, 없으면 빈 문자열) — FLedger.Stakes 갱신 전 값 보존
     FGameOverDlg: TGameOverDialog;   // 정산 다이얼로그(자기완결 컴포넌트) — 렌더만, 애니·플로우는 보드
     FAwaitingGoStop: Boolean;
+
+    // 훈장 획득 팝업 대기(결산창은 자식 컨트롤이라 캔버스 애니 위에 항상 그려지므로, 결산창이
+    // 닫히고 화면이 비는 다음판 시작 시점(SetupAgentsAndEngine)까지 미뤄서 재생한다).
+    FPendingMedalPopup: Boolean;
+    FPendingMedalType: TBadgeMedalType;
+    FPendingMedalCount: Integer;
 
     // 정산창 머니 카운트 애니메이션(승자=백단위로 차오름/패자=백단위로 깎임, 모든 줄이 동시 시작·종료).
     // 순서: 정산창 등장 → 1초 대기 → 카운트(TMoneyCountAnimation, 매니저 소유 — 여기는 참조만) →
@@ -415,6 +422,8 @@ type
     procedure LoadProfileFromDb;
     procedure SyncProfileToRuntime;
     procedure BumpProfileStats(const AWins, ALosses, ANagaris, ADeaths4p, AGwangSales, AKills, ARefills: Integer);
+    function  AiSkillToMedalType(const AAiSkill: Integer): TBadgeMedalType;
+    procedure DebugForceBankruptOpponent;
     procedure OpenMatchSetup(const ACount: Integer);
     procedure ShowMatchSetupDialog;
     function  MatchRowInfo(const ARow: Integer): TMatchRowInfo;
@@ -549,6 +558,9 @@ const
   AI_SKILL_VALUES: array [0 .. 3] of Integer = (30, 50, 70, 100);
   GAME_MODE_LABELS: array [2 .. 4] of string = ('맞고', '삼파전', '광팔어유');   // 2/3/4인 모드 별칭
   GAME_OVER_COUNTDOWN_SECONDS = 5.0;   // 게임종료 팝업 방치 시 자동진행까지의 대기 시간(초)
+  // 테스트용: 매 판 정산 직후 상대 1명을 강제로 오링(파산)시켜 새 도전자 등장 애니·훈장 적립을 즉시 확인한다.
+  // 확인이 끝나면 반드시 False로 되돌릴 것(정식 빌드에 남기지 않는다).
+  DEBUG_FORCE_BANKRUPT_EACH_HAND = False;
 
 // 군용담요 텍스처용 결정론적 섬유 잡음(-32..31). 좌표 해시 기반(Random 미사용).
 function FeltNoise(const AX, AY: Integer): Integer;
@@ -2184,6 +2196,19 @@ begin
   end;
   {$ENDIF}
 
+  // 자신(spBottom)의 훈장(난이도별 올인 횟수)을 아바타에 설정
+  var LProfile := TGostopData.LoadProfile;
+  FAvatarActors[spBottom].SetMedalCounts(LProfile.AllInCountEasy, LProfile.AllInCountNormal, LProfile.AllInCountHard);
+
+  // 결산창에 가려 미뤄뒀던 훈장 획득 팝업을 화면이 빈 지금(새 판 시작) 재생한다.
+  if FPendingMedalPopup then
+  begin
+    FPendingMedalPopup := False;
+    var LAv := SeatAvatarRect(spBottom);
+    var LPopupCenter := PointF((LAv.Left + LAv.Right) / 2, LAv.Top + LAv.Height * 0.35);
+    FAnimMgr.Add(TMedalEarnedAnimation.Create(LPopupCenter, FPendingMedalType, FPendingMedalCount));
+  end;
+
   AfterAction;
 end;
 
@@ -2478,6 +2503,11 @@ begin
 
   FGameOverPending := False;
   BuildFinalSummary;   // 여기서 이번 판 정산이 FMoney에 반영된다
+
+  if DEBUG_FORCE_BANKRUPT_EACH_HAND then
+  begin
+    DebugForceBankruptOpponent;   // 테스트용: 상대 1명 강제 오링 → 다음판 진입 시 새 도전자 등장 애니 발화
+  end;
 
   // 정산이 끝난 매치 상태를 남겨 둔다. 앱을 껐다 켜도 오링만 아니면 '이어하기'로 다음 판을 이어간다.
   SaveMatchSnapshot;
@@ -3480,6 +3510,80 @@ begin
 
   TGostopData.BumpStats(AWins, ALosses, ANagaris, ADeaths4p, AGwangSales, AKills, ARefills);
   LoadProfileFromDb;   // 도넛·컨트롤바 통계가 곧바로 최신값을 읽도록 미러 재적재
+
+  // 이번 정산으로 상대를 새로 오링시켰으면(AKills>0) 현재 게임 난이도에 해당하는 훈장도 함께 적립하고,
+  // 내 아바타의 메달 표시를 즉시 갱신한다(다음 판까지 기다리지 않고 이번 판에서 바로 보이도록).
+  // 팝업 연출은 여기서 바로 띄우지 않는다 — 결산창(자식 컨트롤)이 캔버스 애니 위에 항상 그려져 가려지므로,
+  // 결산창이 닫히고 화면이 비는 다음판 시작(SetupAgentsAndEngine)까지 미뤄서 재생한다.
+  if AKills > 0 then
+  begin
+    var LMedalType := AiSkillToMedalType(FAiSkill);
+    TGostopData.BumpAllInCount(LMedalType, AKills);
+    FProfile := TGostopData.LoadProfile;
+
+    var LNewCount := FProfile.AllInCountEasy;
+    case LMedalType of
+      bmtSilver:
+        LNewCount := FProfile.AllInCountNormal;
+      bmtGold:
+        LNewCount := FProfile.AllInCountHard;
+    end;
+
+    FPendingMedalPopup := True;
+    FPendingMedalType := LMedalType;
+    FPendingMedalCount := LNewCount;
+  end;
+
+  FAvatarActors[spBottom].SetMedalCounts(FProfile.AllInCountEasy, FProfile.AllInCountNormal, FProfile.AllInCountHard);
+end;
+
+// AI 난이도(30/50/70/100)를 3단 훈장 등급으로 매핑한다: 병아리=동, 선수·타짜=은, 신의손=금.
+function TGostopBoard.AiSkillToMedalType(const AAiSkill: Integer): TBadgeMedalType;
+begin
+  if AAiSkill <= AI_SKILL_VALUES[0] then
+  begin
+    Result := bmtBronze;
+  end
+  else
+  if AAiSkill <= AI_SKILL_VALUES[2] then
+  begin
+    Result := bmtSilver;
+  end
+  else
+  begin
+    Result := bmtGold;
+  end;
+end;
+
+// 테스트용: 아직 파산하지 않은 상대(사람 제외) 한 명을 골라 즉시 파산(오링) 처리한다.
+// 실제 오링과 동일하게 '오링시킴' 전적·현재 난이도 훈장을 적립하므로, 다음판 진입 시 BeginSeatReplacement가
+// 이 좌석을 파산으로 인식해 새 도전자 등장 애니를 자연스럽게 재생한다.
+procedure TGostopBoard.DebugForceBankruptOpponent;
+begin
+  if FSpectator then
+  begin
+    Exit;
+  end;
+
+  var LTarget := spTop;
+  var LFound := False;
+  for var LPos in ActivePhysicalSeats do
+  begin
+    if (LPos <> spBottom) and (FLedger.Money[LPos] > 0) then
+    begin
+      LTarget := LPos;
+      LFound := True;
+      Break;
+    end;
+  end;
+
+  if not LFound then
+  begin
+    Exit;   // 이미 전원 파산 상태
+  end;
+
+  FLedger.Money[LTarget] := 0;
+  BumpProfileStats(0, 0, 0, 0, 0, 1, 0);   // 오링시킴 +1(현재 난이도 훈장도 함께 적립)
 end;
 
 procedure TGostopBoard.ReloadProfile;
@@ -4113,6 +4217,12 @@ begin
   end;
 
   FAvatarActors[APos].Draw(Canvas, LAv, LNormalBmp, LAngryBmp, FRoster.Fallback[APos]);
+
+  // 훈장 메달(초급=동/중급=은/고급=금, 보유 개수 1개 이상인 것만) — 아바타 좌하단, 현재 크기의 50%
+  if APos = spBottom then
+  begin
+    FAvatarActors[APos].DrawMedals(Canvas, LAv, 16.0);
+  end;
 
   // 아바타가 카드 상단을 그대로 채우므로 예전처럼 네모 테두리를 두르지 않는다
   // (테두리가 있으면 '카드 안의 작은 상자'처럼 보인다)

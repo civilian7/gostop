@@ -82,12 +82,17 @@ type
     class function Bonus: TArray<THwatuCard>; static;
   end;
 
-  /// <summary>훈장(메달) 타입 분류.</summary>
+  /// <summary>훈장(메달) 타입 분류. 상대를 오링(파산)시킨 판의 AI 난이도로 등급이 정해진다.</summary>
   TBadgeMedalType = (
-    bmtBronze,  // 동메달 (초급 올인)
-    bmtSilver,  // 은메달 (중급 올인)
-    bmtGold     // 금메달 (고급 올인)
+    bmtBronze,  // 동메달 (초급 난이도 상대를 오링시킴)
+    bmtSilver,  // 은메달 (중급 난이도 상대를 오링시킴)
+    bmtGold     // 금메달 (고급 난이도 상대를 오링시킴)
   );
+
+  TBadgeMedalTypeHelper = record helper for TBadgeMedalType
+    /// <summary>메달 등급의 한글 명칭을 반환합니다. (동메달/은메달/금메달)</summary>
+    function ToString: string;
+  end;
 
   /// <summary>화투/고스톱 도메인 공통 베이스 예외.</summary>
   EHwatuError = class(Exception);
@@ -141,6 +146,30 @@ begin
     rkCho:
       begin
         Result := '초단';
+      end;
+  else
+    begin
+      Result := '';
+    end;
+  end;
+end;
+{$ENDREGION}
+
+{$REGION 'TBadgeMedalTypeHelper'}
+function TBadgeMedalTypeHelper.ToString: string;
+begin
+  case Self of
+    bmtBronze:
+      begin
+        Result := '동메달';
+      end;
+    bmtSilver:
+      begin
+        Result := '은메달';
+      end;
+    bmtGold:
+      begin
+        Result := '금메달';
       end;
   else
     begin

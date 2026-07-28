@@ -38,6 +38,7 @@ uses
   Gostop.Board.Animation.Effects in 'engine\Gostop.Board.Animation.Effects.pas',
   Gostop.Board.Controller.SeonGiri in 'engine\Gostop.Board.Controller.SeonGiri.pas',
   Gostop.Board.Animation.Turn in 'engine\Gostop.Board.Animation.Turn.pas',
+  Gostop.Board.Animation.Medal in 'engine\Gostop.Board.Animation.Medal.pas',
   Gostop.Board.Avatar.Actor in 'engine\Gostop.Board.Avatar.Actor.pas',
   Gostop.Board.Avatar.Roster in 'engine\Gostop.Board.Avatar.Roster.pas',
   Gostop.Board.Render.Card in 'engine\Gostop.Board.Render.Card.pas',

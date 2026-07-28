@@ -28,7 +28,7 @@ if ($Simulator) {
   New-Item -ItemType Directory -Force "$Root\src\dcu_replay" | Out-Null
   $Tmp = "$Root\bin\_repltmp"
   New-Item -ItemType Directory -Force $Tmp | Out-Null
-  & $Dcc "-NS$NS" "-U$Lib" "-DSIMULATOR" "-E$Tmp" "-NU$Root\src\dcu_replay" 'Gostop.dpr'
+  & $Dcc "-NS$NS" "-U$Lib" "-I$Root\src" "-DSIMULATOR" "-E$Tmp" "-NU$Root\src\dcu_replay" 'Gostop.dpr'
   if ($LASTEXITCODE -ne 0) { throw 'dcc64 실패(-Simulator)' }
   Move-Item -Force "$Tmp\Gostop.exe" "$Root\bin\GostopReplay.exe"
   Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
@@ -43,7 +43,7 @@ if ($Simulator) {
 New-Item -ItemType Directory -Force "$Root\src\dcu" | Out-Null
 
 # 2) FMX 앱 컴파일 → bin\Gostop.exe (dcu는 src\dcu)
-& $Dcc "-NS$NS" "-U$Lib" "-E$Root\bin" "-NU$Root\src\dcu" 'Gostop.dpr'
+& $Dcc "-NS$NS" "-U$Lib" "-I$Root\src" "-E$Root\bin" "-NU$Root\src\dcu" 'Gostop.dpr'
 if ($LASTEXITCODE -ne 0) { throw 'dcc64 실패' }
 Set-Location $Root
 

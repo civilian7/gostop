@@ -1360,6 +1360,16 @@ begin
   var LScore := TScorer.Evaluate(APlayer.Captured, FRules.Score);
   if (LScore.Total >= LMinScore) and (LScore.Total > APlayer.LastGoScore) then
   begin
+    // 마지막 장(더 낼 손패도, 남은 카드빚도 없음)이면 '고'를 골라도 이 플레이어는 더 둘 수 없어
+    // 고/스톱 선택 자체가 무의미하다 — 묻지 않고 이 점수로 즉시 스톱(승리) 확정한다.
+    if not HasMoreToPlay(APlayer) then
+    begin
+      FState.Phase := gpFinished;
+      FState.Winner := FState.Current;
+      AddEvent(pekStop, FState.Current, 0, Format('%s %d점 — 마지막 장, 자동 스톱! 승리', [APlayer.Name, LScore.Total]));
+      Exit(False);   // gpAwaitingGoStop이 아니라 즉시 종료이므로 대기 아님(False)
+    end;
+
     FState.Phase := gpAwaitingGoStop;
     AddEvent(pekGoStop, FState.Current, 0, Format('%s %d점 — 고/스톱 선택', [APlayer.Name, LScore.Total]));
     Exit(True);

@@ -33,6 +33,7 @@ uses
   Gostop.Board.Controller.SlotSpin in 'engine\Gostop.Board.Controller.SlotSpin.pas',
   Gostop.Board.Controller.DialogPop in 'engine\Gostop.Board.Controller.DialogPop.pas',
   Gostop.Board.Controller.GwangShow in 'engine\Gostop.Board.Controller.GwangShow.pas',
+  Gostop.Board.Controller.Negotiation in 'engine\Gostop.Board.Controller.Negotiation.pas',
   Gostop.Board.Animation.Nagari in 'engine\Gostop.Board.Animation.Nagari.pas',
   Gostop.Board.Animation.Deal in 'engine\Gostop.Board.Animation.Deal.pas',
   Gostop.Board.Animation.Entrance in 'engine\Gostop.Board.Animation.Entrance.pas',

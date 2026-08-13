@@ -27,6 +27,7 @@ uses
   Gostop.Engine.Shodang,
   Gostop.Engine.Deal,
   Gostop.Engine.Scenario,
+  Gostop.Board.Controller.Negotiation,
   Gostop.Engine.Score,
   Gostop.Engine.Play,
   Gostop.Engine.AI,
@@ -86,7 +87,7 @@ type
   ///   고스톱 플레이 보드(FMX 커스텀 컨트롤). 2/3/4인 모드·좌석 배치(반시계)·렌더링·클릭 입력·AI 진행·
   ///   4인 광팔기 협상·고/스톱을 모두 담당한다. 사람은 항상 아래 자리, 나머지는 AI.
   /// </summary>
-  TGostopBoard = class(TControl, IGostopBoard)
+  TGostopBoard = class(TControl, IGostopBoard, INegotiationHost)
   private
     FImages: TCardImageCache;
     FFeltTile: TBitmap;
@@ -198,6 +199,10 @@ type
     // 4인 광팔기
     FNegotiating: Boolean;
     FNegDlg: TNegotiationDialog;   // 참가/포기 결정 다이얼로그(자기완결 컴포넌트)
+    // 참가·포기를 2등 → 3등 → 말번 순으로 한 자리씩 보여주는 진행 컨트롤러(순서·타이밍은 이쪽 소유).
+    // 강조 좌석은 컨트롤러가 논리 좌석으로 알려주고, 물리 좌석 변환·렌더는 보드가 한다.
+    FNegFlow: TNegotiationFlow;
+    FNegSpotlight: Integer;        // 지금 강조 중인 논리 좌석(-1=없음)
     FTable4: TTableState;
     FSeatMap: TArray<Integer>;       // 게임 인덱스 → 물리 좌석(0..3)
     FSitOutSeat: Integer;
@@ -334,6 +339,18 @@ type
     function  IsHumanSeat(const ALogical: Integer): Boolean;
     function  AiGiveUp(const ALogicalSeat: Integer): Boolean;
     procedure ResolveNegotiation(const AP2Give, AP3Give, AP4Sell: Boolean);
+    procedure DrawNegotiationSpotlight;
+
+    // INegotiationHost — 협상 순차 진행 컨트롤러가 판단·화면 반영을 요청하는 창구
+    function  NegIsHumanSeat(const ALogical: Integer): Boolean;
+    function  NegIsForcedJoin(const ALogical: Integer): Boolean;
+    function  NegAiGivesUp(const ALogical: Integer): Boolean;
+    function  NegMalbeonHasGwang: Boolean;
+    procedure NegSpotlight(const ALogical: Integer);
+    procedure NegSpeak(const ALogical: Integer; const AKind: TNegBeatKind; const AText: string);
+    procedure NegAskHuman(const ALogical: Integer);
+    procedure NegDone(const AP2Give, AP3Give, AP4Sell: Boolean);
+    procedure NegRepaint;
     procedure BeginSitOutFold(const APos: TSeatPos; const ACount: Integer; const ASold: Boolean; const AOnDone: TProc);
     procedure FoldSitOutThenPlay;
     procedure DrawSitOutFold;
@@ -772,6 +789,9 @@ begin
     begin
       Result := PickUnusedAvatar;   // 사람 아바타·기존 타깃(FSlot.Target) 중복 회피
     end;
+  // 협상 순차 진행(2등→3등→말번) — 판단·화면 반영은 보드(INegotiationHost)가 답한다
+  FNegSpotlight := -1;
+  FNegFlow := TNegotiationFlow.Create(Self);
   FGwangSale := TGwangSaleShow.Create(LHost);
   FGwangSale.OnFinished :=
     procedure
@@ -849,6 +869,7 @@ begin
   FreeAndNil(FCountdown);  // 카운트다운 내부 타이머 함께 해제
   FreeAndNil(FSlot);       // 슬롯 릴 내부 타이머 함께 해제
   FreeAndNil(FDialogPop);
+  FreeAndNil(FNegFlow);   // 내부 타이머 함께 해제
   FreeAndNil(FGwangSale);
   FreeAndNil(FShodang);
   FreeAndNil(FChoice);
@@ -939,6 +960,12 @@ begin
   FNagariAnimDone := False;
 
   FGwangSale.Reset;
+  if Assigned(FNegFlow) then
+  begin
+    FNegFlow.Reset;   // 협상 순서 연출 중단(타이머 정지 — 완료 콜백은 부르지 않는다)
+  end;
+
+  FNegSpotlight := -1;
   FCountdown.Stop;
 
   FMoneyAnim := nil;   // 매니저 소유 — 아래 FAnimMgr.Clear 가 해제
@@ -1561,12 +1588,18 @@ begin
   try
     // 실제 분배(TDealer.Deal)와 같은 순서·리듬으로 날린다: 바닥 묶음 → 자리별 손패 묶음 ×2.
     // AOrder 는 선 다음 자리부터의 물리 위치 순서라, 화면에서도 선이 마지막에 받는다.
+    //
+    // 한 번에 나가는 단위를 '묶음'으로 표시한다 — 실물 화투는 한 장씩 돌리지 않는다.
+    // 바닥 3장이 한 묶음, 한 자리에 주는 4장(둘째 바퀴 3장)이 한 묶음이다. 애니메이션은 이 번호로
+    // 같은 묶음을 거의 동시에 날리고, 다음 묶음은 앞 묶음이 착지한 뒤에 내보낸다.
     var LFloorIdx := 0;
+    var LGroup := 0;
     for var LStep in AConfig.Schedule do
     begin
       case LStep.Kind of
         dskFloor:
           begin
+            var LInGroup := 0;
             for var K := 1 to LStep.Count do
             begin
               if LFloorIdx > High(AFloor) then
@@ -1574,9 +1607,15 @@ begin
                 Break;
               end;
 
-              LFlies.Add(FloorFly(AFloor[LFloorIdx], LFloorIdx));
+              var LFly := FloorFly(AFloor[LFloorIdx], LFloorIdx);
+              LFly.Group := LGroup;
+              LFly.IndexInGroup := LInGroup;
+              LFlies.Add(LFly);
+              Inc(LInGroup);
               Inc(LFloorIdx);
             end;
+
+            Inc(LGroup);   // 바닥 묶음 전체가 한 번에 깔린다
           end;
         dskHand:
           begin
@@ -1584,8 +1623,13 @@ begin
             begin
               for var K := 1 to LStep.Count do
               begin
-                LFlies.Add(HandFly(LP));
+                var LFly := HandFly(LP);
+                LFly.Group := LGroup;
+                LFly.IndexInGroup := K - 1;
+                LFlies.Add(LFly);
               end;
+
+              Inc(LGroup);   // 자리마다 자기 묶음을 통째로 받는다
             end;
           end;
       end;
@@ -1756,66 +1800,12 @@ begin
           // 선 기준 사람의 논리 좌석(아래 자리 = 물리 spBottom)
           FHumanLogical := (Ord(spBottom) - Ord(FNextStartPos) + 4) mod 4;
 
-          // 엔진(TFourPlayer.Resolve)은 P2 우선 규칙이다 — P2가 포기하면 P3·P4는 자동 참가한다.
-          // 따라서 P2 → P3 순서로 하나씩 결정한다.
-
-          // ── P2 결정 ──
-          var LP2Give := False;
-          if IsHumanSeat(1) then
-          begin
-            if not FLedger.GaveUpLast[spBottom] then
-            begin
-              BeginNegotiationPrompt;   // 사람이 직접 참가·포기 선택
-              Exit;
-            end;
-
-            // 연사: 직전 판에 포기했으면 이번엔 포기 불가 → 강제 참가
-            QueueEffect('연사! — 연속 포기 불가, 참가합니다');
-          end
-          else
-          begin
-            LP2Give := AiGiveUp(1);
-          end;
-
-          if LP2Give then
-          begin
-            // P2 포기 → P3·P4 자동 참가(사람이 P3면 선택 없이 참가가 확정된다)
-            if IsHumanSeat(2) then
-            begin
-              QueueEffect('앞자리가 포기! — 자동으로 참가합니다');
-            end;
-
-            ResolveNegotiation(True, False, False);
-            Exit;
-          end;
-
-          // ── P3 결정(P2가 참가한 경우에만) ──
-          var LP3Give := False;
-          if IsHumanSeat(2) then
-          begin
-            if not FLedger.GaveUpLast[spBottom] then
-            begin
-              BeginNegotiationPrompt;
-              Exit;
-            end;
-
-            QueueEffect('연사! — 연속 포기 불가, 참가합니다');
-          end
-          else
-          begin
-            LP3Give := AiGiveUp(2);
-          end;
-
-          if LP3Give then
-          begin
-            ResolveNegotiation(False, True, False);
-            Exit;
-          end;
-
-          // ── 둘 다 참가 → 말번(P4)이 빠진다 ──
-          // 말번은 광팔기를 안 할 이유가 없으므로 광값이 있으면 자동 판매(다이얼로그 없음)
-          var LP4Sell := TFourPlayer.GwangCount(FTable4.Hand(3), CfgScore) > 0;
-          ResolveNegotiation(False, False, LP4Sell);
+          // 참가·포기를 2등 → 3등 → 말번 순으로 한 자리씩 보여준다. 순서·타이밍·대사는 컨트롤러가
+          // 갖고, 판단(사람인가·연사인가·AI는 죽는가)은 아래 INegotiationHost 구현이 답한다.
+          // 결정이 다 끝나면 NegDone 이 기존 ResolveNegotiation 을 그대로 잇는다.
+          FNegotiating := True;   // 이 단계 렌더(4자리 영역 + 패널 + 스포트라이트)를 켠다
+          FNegIsSell := False;
+          FNegFlow.Start;
         end);
     end);
 end;
@@ -1870,34 +1860,74 @@ end;
 
 // 사람의 참가(AJoin=True)/포기 결정 → 좌석 참가 판정 후 협상 해결. (기존 MouseDownNegotiation 의 참가/포기
 // 분기를 그대로 옮긴 것. 광팔기(FNegIsSell) 결정은 MouseDownNegotiation 에 남는다.)
+// 사람이 참가·포기를 골랐다. 이후 자리들의 결정·연출은 컨트롤러가 이어서 진행한다
+// (예전엔 여기서 남은 자리 결정까지 직접 계산해 곧바로 확정했다).
 procedure TGostopBoard.NegotiationDecide(const AJoin: Boolean);
 begin
-  var LP2 := False;
-  var LP3 := False;
-  // AI인 P4는 광값이 있을 때만 판매(0원 판매 방지)
-  var LP4 := (FTable4 <> nil) and (TFourPlayer.GwangCount(FTable4.Hand(3), CfgScore) > 0);
-
-  if FHumanLogical = 1 then
+  if Assigned(FNegDlg) then
   begin
-    LP2 := not AJoin;   // P2 포기
-    if not LP2 then
-    begin
-      LP3 := AiGiveUp(2);   // 사람(P2)이 참가했으니 이제 P3(AI)가 결정할 차례
-    end;
-  end
-  else
-  begin
-    LP3 := not AJoin;   // P3 포기 (P2는 이 다이얼로그 이전에 이미 참가로 결정됨)
+    FNegDlg.Visible := False;   // 결정했으니 다이얼로그를 내리고 순서 연출을 계속 보여준다
   end;
 
-  // 누군가 포기하면 P4가 그 자리를 메우므로 광팔기 자체가 없다
-  if LP2 or LP3 then
-  begin
-    LP4 := False;
-  end;
-
-  ResolveNegotiation(LP2, LP3, LP4);
+  FNegFlow.HumanDecided(AJoin);
 end;
+
+{$REGION 'INegotiationHost'}
+function TGostopBoard.NegIsHumanSeat(const ALogical: Integer): Boolean;
+begin
+  Result := IsHumanSeat(ALogical);
+end;
+
+// 연사: 직전 판에 포기한 자리는 이번 판에 포기할 수 없다(사람·AI 공통 규칙이지만, AI 쪽 판단은
+// TFourPlayer.AiGiveUp 이 이미 연사를 반영하므로 여기서 강제되는 건 사실상 사람 자리다).
+function TGostopBoard.NegIsForcedJoin(const ALogical: Integer): Boolean;
+begin
+  Result := IsHumanSeat(ALogical) and FLedger.GaveUpLast[SeatPosOfLogical(ALogical)];
+end;
+
+function TGostopBoard.NegAiGivesUp(const ALogical: Integer): Boolean;
+begin
+  Result := AiGiveUp(ALogical);
+end;
+
+// 말번이 팔 광이 있는가(0원 판매 방지 — 없으면 그냥 빠진다)
+function TGostopBoard.NegMalbeonHasGwang: Boolean;
+begin
+  Result := (FTable4 <> nil) and (TFourPlayer.GwangCount(FTable4.Hand(3), CfgScore) > 0);
+end;
+
+procedure TGostopBoard.NegSpotlight(const ALogical: Integer);
+begin
+  FNegSpotlight := ALogical;
+end;
+
+// 협상 대사는 잡담이 아니라 "지금 무슨 일이 일어나는지"를 알리는 게임 정보다 — 그래서 말풍선
+// 옵션(FConfig.Speech)으로 가려지는 ForceSpeech 대신 액터를 직접 호출한다.
+procedure TGostopBoard.NegSpeak(const ALogical: Integer; const AKind: TNegBeatKind; const AText: string);
+begin
+  if AText = '' then
+  begin
+    Exit;
+  end;
+
+  FAvatarActors[SeatPosOfLogical(ALogical)].ShowSpeech(AText, 2.4);
+end;
+
+procedure TGostopBoard.NegAskHuman(const ALogical: Integer);
+begin
+  BeginNegotiationPrompt;
+end;
+
+procedure TGostopBoard.NegDone(const AP2Give, AP3Give, AP4Sell: Boolean);
+begin
+  ResolveNegotiation(AP2Give, AP3Give, AP4Sell);
+end;
+
+procedure TGostopBoard.NegRepaint;
+begin
+  Repaint;
+end;
+{$ENDREGION}
 
 // 논리 좌석(0=선, 1=P2, 2=P3, 3=P4) → 물리 좌석. 선 기준 반시계로 배정된다.
 function TGostopBoard.SeatPosOfLogical(const ALogical: Integer): TSeatPos;
@@ -4828,6 +4858,15 @@ begin
     DrawRegion(SeatRegion(LP), False);
   end;
 
+  // 순차 진행 중이면 누가 말할 차례인지 보여준다: 패널(아바타) + 나머지 자리 딤 + 말풍선.
+  // 이 단계엔 아직 FGame 이 nil 이지만 DrawPlayerPanel 이 이를 방어하므로 그대로 쓸 수 있다.
+  if FNegFlow.Active then
+  begin
+    DrawPanels;
+    DrawNegotiationSpotlight;
+    DrawSpeechBubble;
+  end;
+
   if FNegIsSell then
   begin
     // 광팔기 결정(P4)은 기존 레이아웃 유지: 내 손패 + 광 패 흔들기 + 하단(중앙) 버튼
@@ -6607,10 +6646,40 @@ begin
   end;
 end;
 
+// 협상 순서 연출: 판 전체를 어둡게 덮고 지금 말할 사람의 아바타 패널만 다시 밝게 올린다.
+//
+// 강조 대상은 좌석 영역(SeatRegion)이 아니라 아바타 패널(PlayerPanelRect)이다 — 좌석 영역은
+// 카드까지 담는 레이아웃 구획이라 좌/우는 화면 높이만큼의 기둥이고 아바타는 그 한쪽 끝에 몰려 있다.
+// 게다가 위 자리 패널은 자기 좌석 영역 아래로 넘쳐서, 영역만 덮으면 아바타가 잘린다.
+// 카드가 깔린 플레이 중엔 좌석 영역 강조가 맞지만(현재 턴 표시), 카드가 없는 이 단계에선
+// 사람이 곧 아바타 패널이다.
+procedure TGostopBoard.DrawNegotiationSpotlight;
+begin
+  // 판 전체 딤(검정 65%). 상단 컨트롤 바는 게임 진행과 무관한 조작부라 덮지 않는다
+  Canvas.FillRound(RectF(0, BarInset, Width, Height), 0, $A6000000);
+
+  if FNegSpotlight < 0 then
+  begin
+    Exit;
+  end;
+
+  var LFocus := SeatPosOfLogical(FNegSpotlight);
+  DrawPlayerPanel(LFocus);   // 딤 위에 다시 그려 이 자리만 원래 밝기로 되살린다
+  Canvas.StrokeRound(PlayerPanelRect(LFocus), 10, $FFE8C25A, 3);
+end;
+
 // 광팔기(FNegIsSell=True) 결정만 여기서 처리한다 — 이 화면은 목함 다이얼로그가 아니라 보드에 직접
 // 그려지므로 클릭을 보드가 받는다. 참가/포기는 자식 다이얼로그(FNegDlg)가 직접 받아 NegotiationDecide 로.
 procedure TGostopBoard.MouseDownNegotiation(const LPoint: TPointF);
 begin
+  if not FNegIsSell then
+  begin
+    // 순서 연출 중이거나 참가/포기 다이얼로그가 떠 있는 동안엔 여기서 받을 게 없다.
+    // (버튼 rect 는 광팔기 화면에서만 갱신되므로, 가드가 없으면 옛 rect 에 클릭이 걸려
+    //  진행 중인 협상 순서를 건너뛰고 확정돼 버린다.)
+    Exit;
+  end;
+
   var LLeft := FBtnJoin.Contains(LPoint);      // 광팔기
   var LRight := FBtnGiveUp.Contains(LPoint);   // 안팔기
   if LLeft or LRight then

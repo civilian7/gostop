@@ -25,6 +25,7 @@
 |------|--------|----------------------|
 | card_deal | 딜 시작·셔플 | `rapid riffle shuffle of stiff plastic cards, crisp, 1 second` |
 | card_place | 카드 놓기/딜 착지/릴 정지 | `single stiff card slapped down on a felt table, short sharp snap, 0.3s` |
+| card_swoosh | 패 돌리기(묶음 출발) | `single quick card swish through air, soft whoosh, 0.28s` — **절차 합성본**. 백색 노이즈를 중심 주파수가 5.2kHz→900Hz로 하강하는 대역통과에 통과시키고 빠른 어택·완만한 감쇠를 씌웠다(실측 밝기 8.9kHz→2.6kHz). 좌우 스윕 시작점을 어긋내 폭을 줬다. **재생성: `python scripts/make_swoosh.py`** — 길이·스윕 범위·거칠기는 그 스크립트 상단 상수로 조정한다. 딜은 카드마다가 아니라 **묶음(바닥 3장 / 한 자리 4·3장)마다 한 번** 울린다. |
 | card_flip | 카드 뒤집기/선뽑기 공개 | `quick card flip with a light flick, subtle air whoosh, 0.25s` |
 | card_capture | 바닥패 쓸어오기 | `cards sliding across felt and gathered into a hand, smooth swish, 0.6s` |
 | ui_hover | 손패 호버 | `extremely short soft UI tick, gentle, 0.1s` |

@@ -41,6 +41,8 @@ type
     Pos: TSeatPos;       // 손패 대상 자리
     Angle: Single;       // 착지 각도(좌/우 자리는 90/270)
     Scale: Single;       // 카드 크기 배율
+    Group: Integer;      // 같이 나가는 묶음 번호(바닥 3장 한 묶음 / 한 자리에 주는 4·3장 한 묶음)
+    IndexInGroup: Integer;   // 묶음 안에서의 순번(아주 살짝 어긋나게 날리는 용도)
   end;
 
   /// <summary>
@@ -53,9 +55,14 @@ type
   strict private
     FFlies: TArray<TDealFly>;
     FElapsedMs: Single;           // 전체 경과(ms, 배속 반영됨)
-    FLandedSound: TArray<Boolean>; // 카드별 착지음 1회 재생 가드
+    FSwooshed: TArray<Boolean>;   // 묶음별 '슉' 1회 재생 가드(묶음 첫 장 인덱스에만 사용)
   public
     constructor Create(const AFlies: TArray<TDealFly>);
+    /// <summary>
+    ///   그 카드가 출발하는 시각(ms). 같은 묶음은 거의 동시에 나가고, 다음 묶음은 앞 묶음이
+    ///   착지한 뒤에 시작한다 — 실물처럼 "바닥에 3장 착, 그 다음 자리에 4장 착"으로 보이게 하는 규칙.
+    /// </summary>
+    class function StartDelayMs(const AGroup, AIndexInGroup: Integer): Single; static;
     procedure Update(const ADeltaMs: Single); override;
     procedure Draw; override;
   end;
@@ -68,9 +75,14 @@ const
   SHUFFLE_FLICKER_SECONDS = 0.14;   // 카드 다발 재배치 주기
   SHUFFLE_CARD_COUNT = 12;          // 흩어져 보일 카드 장수
 
-  // 딜 연출 타이밍(ms 단위, 배속은 매니저가 델타에 반영). STAGGER < FLY 이므로 여러 장이 겹쳐 날아간다.
-  DEAL_FLY_MS = 260.0;      // 카드 한 장의 비행 소요 시간
-  DEAL_STAGGER_MS = 110.0;  // 카드마다 출발을 이만큼씩 늦춰 시차를 둔다(겹쳐 날아가는 정도 결정)
+  // 딜 연출 타이밍(ms 단위, 배속은 매니저가 델타에 반영).
+  // 실물 화투는 한 장씩 돌리지 않는다 — 바닥에 3장을 한 번에 깔고, 각 사람에게 4장·3장을 묶음으로 준다.
+  // 그래서 시차를 두 층으로 둔다: 묶음 안은 거의 동시(살짝만 어긋나게), 묶음과 묶음 사이는 착지 후 다음.
+  DEAL_FLY_MS = 260.0;             // 카드 한 장의 비행 소요 시간
+  // 묶음 안 간격은 2인 손패 5장(가장 큰 묶음)에서도 묶음이 뭉치로 보이게 짧게 잡는다 —
+  // 55ms 로 두면 5장이 220ms 에 걸쳐 흩어져 묶음 간격(300ms)과 구분이 안 됐다.
+  DEAL_CARD_STAGGER_MS = 35.0;     // 같은 묶음 안 카드 간 간격
+  DEAL_GROUP_STAGGER_MS = 340.0;   // 묶음과 묶음 사이 간격(> FLY 라 앞 묶음이 내려앉은 뒤 다음이 나간다)
 
 {$REGION 'TShuffleAnimation'}
 procedure TShuffleAnimation.Started;
@@ -133,25 +145,44 @@ begin
   inherited Create;
   FFlies := AFlies;
   FElapsedMs := 0;
-  SetLength(FLandedSound, Length(FFlies));
+  SetLength(FSwooshed, Length(FFlies));
+end;
+
+class function TDealAnimation.StartDelayMs(const AGroup, AIndexInGroup: Integer): Single;
+begin
+  Result := AGroup * DEAL_GROUP_STAGGER_MS + AIndexInGroup * DEAL_CARD_STAGGER_MS;
 end;
 
 procedure TDealAnimation.Update(const ADeltaMs: Single);
 begin
   FElapsedMs := FElapsedMs + ADeltaMs;
 
-  // 각 카드의 착지 시점(출발 시차 + 비행시간)에 착지음을 1회씩 재생
+  // 묶음이 출발할 때마다 '슉' 한 번 — 한 뭉치가 날아가는 소리라 착지가 아니라 출발에 맞춘다.
+  // (예전엔 카드마다 착지음(card_place)을 냈는데, 묶음 시차로 몰리면서 탁탁탁 기관총처럼 들렸다.)
   for var I := 0 to High(FFlies) do
   begin
-    if (not FLandedSound[I]) and (FElapsedMs >= I * DEAL_STAGGER_MS + DEAL_FLY_MS) then
+    if FFlies[I].IndexInGroup <> 0 then
     begin
-      FLandedSound[I] := True;
-      FHost.PlaySound('card_place');
+      Continue;   // 묶음의 첫 장만 소리를 낸다
+    end;
+
+    if (not FSwooshed[I]) and (FElapsedMs >= StartDelayMs(FFlies[I].Group, 0)) then
+    begin
+      FSwooshed[I] := True;
+      FHost.PlaySound('card_swoosh');
     end;
   end;
 
-  // 마지막 카드까지 착지하면 연출 종료
-  var LTotalMs := High(FFlies) * DEAL_STAGGER_MS + DEAL_FLY_MS;
+  // 마지막 카드까지 착지하면 연출 종료(묶음 시차라 배열 마지막이 곧 가장 늦은 카드다)
+  var LTotalMs: Single := 0;
+  for var I := 0 to High(FFlies) do
+  begin
+    var LEnd := StartDelayMs(FFlies[I].Group, FFlies[I].IndexInGroup) + DEAL_FLY_MS;
+    if LEnd > LTotalMs then
+    begin
+      LTotalMs := LEnd;
+    end;
+  end;
   if FElapsedMs >= LTotalMs then
   begin
     FDone := True;
@@ -174,7 +205,7 @@ begin
   // 카드마다 출발 시차를 둔 개별 진행도로 그린다 — 여러 장이 동시에 겹쳐 날아가는 것처럼 보인다.
   for var I := 0 to High(FFlies) do
   begin
-    var LLocalMs := FElapsedMs - I * DEAL_STAGGER_MS;
+    var LLocalMs := FElapsedMs - StartDelayMs(FFlies[I].Group, FFlies[I].IndexInGroup);
     if LLocalMs <= 0 then
     begin
       Continue;   // 아직 출발 전(뒷패 더미 안에 있는 것으로 취급 — 따로 그리지 않음)

@@ -9,6 +9,7 @@ uses
   Gostop.Engine.Score in 'engine\Gostop.Engine.Score.pas',
   Gostop.Engine.Play in 'engine\Gostop.Engine.Play.pas',
   Gostop.Engine.AI in 'engine\Gostop.Engine.AI.pas',
+  Gostop.Engine.Scenario in 'engine\Gostop.Engine.Scenario.pas',
   Gostop.Engine.Characters in 'engine\Gostop.Engine.Characters.pas',
   Gostop.Engine.Settings in 'engine\Gostop.Engine.Settings.pas',
   SQLite in 'thirdparty\SQLite.pas',

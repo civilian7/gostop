@@ -55,6 +55,10 @@ type
     FFeedTarget: Integer;
     FGobakFeedEnabled: Boolean; // 고박 유도 피드 사용 여부(기본 켬 — A/B 검증용 토글).
     FGobakFeedCount: Integer;   // 고박 유도 피드가 발동한 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.
+
+    // 카드빚 '뒤집기만'을 손패가 남은 상태에서도 후보로 볼지(기본 켬 — A/B 검증용 토글)와 그 발동 횟수.
+    FFlipOnlyMoveEnabled: Boolean;
+    FFlipOnlyMoveCount: Integer;
     // 롤아웃(수읽기) 스코프: 시뮬 중 이 캐일러(≥0)의 차례엔 시뮬 수락자를 피드한다(accept/거절 MC 하위 롤아웃).
     FRollFeedCaller: Integer;
     FRollFeedTarget: Integer;
@@ -77,6 +81,7 @@ type
     function PickWithMistakes(const AMoves: TArray<TAiMove>; const ABest: TAiMove): TAiMove;
     function TopKMoves(const AMoves: TArray<TAiMove>; const AK: Integer): TArray<TAiMove>;
     procedure ExecuteMove(const AEngine: TTurnEngine; const AMove: TAiMove);
+    procedure ExecuteReal(const AEngine: TTurnEngine; const AMove: TAiMove);
     // 몬테카를로(수읽기)
     function Determinize(const AReal: TGameState; const ASelfIndex: Integer): TGameState;
     procedure RolloutStep(const AEngine: TTurnEngine);
@@ -154,6 +159,13 @@ type
     property GobakFeedEnabled: Boolean read FGobakFeedEnabled write FGobakFeedEnabled;
     /// <summary>고박 유도 피드가 발동한 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.</summary>
     property GobakFeedCount: Integer read FGobakFeedCount;
+    /// <summary>
+    ///   손패가 남아 있어도 카드빚을 갚는 '뒤집기만'을 후보 수로 볼지 여부(기본 켬).
+    ///   끄면 손패가 다 떨어졌을 때만 뒤집는 예전 동작이 되어 A/B baseline 이 된다.
+    /// </summary>
+    property FlipOnlyMoveEnabled: Boolean read FFlipOnlyMoveEnabled write FFlipOnlyMoveEnabled;
+    /// <summary>손패가 남은 상태에서 '뒤집기만'을 실제로 고른 누적 횟수(검증용). 0이면 로직이 죽어 있는 것이다.</summary>
+    property FlipOnlyMoveCount: Integer read FFlipOnlyMoveCount;
   end;
 
 implementation
@@ -174,6 +186,9 @@ const
   // 후보 선별에 봉쇄를 섞으면 좋은 수가 밀려나 손해였으므로(6,000판 실측 판당 -0.217,
   // docs/balance.md 9절) 봉쇄는 여기서만 쓴다.
   DENY_TIE_EPS = 0.3;
+  // 카드빚 '뒤집기만'의 1-플라이 평가값. 먹는 수는 보통 5 이상, 그냥 버리는 수는 음수로 나오므로
+  // 이 사이에 두면 "먹을 게 있으면 낸다 / 버릴 수밖에 없으면 손패를 아끼고 빚을 갚는다"가 된다.
+  FLIP_ONLY_VALUE = 1.5;
   // 고박 유도 선별: 밀어줄 상대의 추정 승률이 이 값 이상일 때만 발동(가망 없으면 경쟁 플레이 유지).
   GOBAK_MIN_WINRATE = 0.5;
   GOBAK_PROBE_SIMS = 8;   // 선별용 승률 추정 롤아웃 수(하한)
@@ -190,6 +205,8 @@ begin
   FFeedTarget := -1;
   FGobakFeedEnabled := True;
   FGobakFeedCount := 0;
+  FFlipOnlyMoveEnabled := True;
+  FFlipOnlyMoveCount := 0;
   FRollFeedCaller := -1;
   FRollFeedTarget := -1;
   FRollSuppress := -1;
@@ -525,6 +542,20 @@ begin
       end;
     end;
 
+    // 카드빚(폭탄)이 남아 있으면 손패를 내지 않고 뒷패만 뒤집는 수도 후보다 — 손패가 비었을 때만이 아니라
+    // 언제든 쓸 수 있다(사람과 동일 규칙). 손패를 아껴 두는 값이므로 평가값은 '먹는 수'보다는 낮고
+    // '그냥 버리는 수'보다는 높은 지점에 둔다(FLIP_ONLY_VALUE — 발동 빈도 프로브로 정한 값).
+    if FFlipOnlyMoveEnabled and AEngine.CanFlipOnly then
+    begin
+      var LFlip: TAiMove;
+      LFlip.Kind := amkFlipOnly;
+      LFlip.HandIndex := -1;
+      LFlip.FloorChoice := 0;
+      LFlip.Month := 0;
+      LFlip.Value := FLIP_ONLY_VALUE;
+      LList.Add(LFlip);
+    end;
+
     Result := LList.ToArray;
   finally
     LList.Free;
@@ -605,6 +636,19 @@ begin
       AEngine.PlayHandCard(AMove.HandIndex, AMove.FloorChoice);
     end;
   end;
+end;
+
+// 실전(롤아웃이 아닌 진짜 판)의 수 실행. 검증용 카운터는 여기서만 올린다 — 롤아웃도 ExecuteMove 를
+// 쓰기 때문에 카운터를 ExecuteMove 안에 두면 시뮬레이션 수까지 세어 숫자가 의미를 잃는다.
+procedure TAiPlayer.ExecuteReal(const AEngine: TTurnEngine; const AMove: TAiMove);
+begin
+  if AMove.Kind = amkFlipOnly then
+  begin
+    // DoPlay 는 손패 0장이면 이 경로 앞에서 빠져나가므로, 여기 오는 뒤집기만은 전부 '손패가 남았는데 고른' 것이다
+    Inc(FFlipOnlyMoveCount);
+  end;
+
+  ExecuteMove(AEngine, AMove);
 end;
 
 function TAiPlayer.Determinize(const AReal: TGameState; const ASelfIndex: Integer): TGameState;
@@ -1184,7 +1228,7 @@ begin
     FRollFeedTarget := FFeedTarget;
     try
       var LBest := BestMoveByOutcome(AEngine, LTopK, FFeedTarget, Max(SimCount, 4), False);
-      ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
+      ExecuteReal(AEngine, PickWithMistakes(LMoves, LBest));
     finally
       FRollFeedCaller := -1;
       FRollFeedTarget := -1;
@@ -1207,7 +1251,7 @@ begin
     FRollSuppress := LGobSuppress;
     try
       var LBest := BestMoveByDiff(AEngine, LTopK, LGobTarget, LGobSuppress, Max(SimCount, 4));
-      ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
+      ExecuteReal(AEngine, PickWithMistakes(LMoves, LBest));
     finally
       FRollFeedCaller := -1;
       FRollFeedTarget := -1;
@@ -1221,7 +1265,7 @@ begin
   if LSims = 0 then
   begin
     // 저능력: 1-플라이 휴리스틱 + 무작위(실수)
-    ExecuteMove(AEngine, ChooseMove(LMoves));
+    ExecuteReal(AEngine, ChooseMove(LMoves));
     Exit;
   end;
 
@@ -1230,7 +1274,7 @@ begin
   var LBest := BestMoveByOutcome(AEngine, LTopK, LState.Current, LSims, FDenyTieBreak);
 
   // MC 최선수에도 능력치 비례 실수를 적용(고수↔하수 격차 확대)
-  ExecuteMove(AEngine, PickWithMistakes(LMoves, LBest));
+  ExecuteReal(AEngine, PickWithMistakes(LMoves, LBest));
 end;
 
 procedure TAiPlayer.DoGoStop(const AEngine: TTurnEngine);

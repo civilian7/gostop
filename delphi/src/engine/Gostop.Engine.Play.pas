@@ -239,7 +239,6 @@ type
     function FlipStockAndResolve(const APlayer: TPlayer): Boolean;
     function DrawNonBonus(const APlayer: TPlayer; out ACard: THwatuCard): Boolean;
     procedure AdvanceTurn;
-    function CanAct(const APlayerIndex: Integer): Boolean;
     function HasMoreToPlay(const APlayer: TPlayer): Boolean;
     function MatchIndices(const AMonth: Integer): TArray<Integer>;
     procedure CaptureInto(const ACaptured: TList<THwatuCard>; const AIndices: TArray<Integer>; const AChoice: Integer);
@@ -339,7 +338,14 @@ type
     /// <exception cref="EHwatuError">폭탄 조건을 만족하지 않으면 발생.</exception>
     function PlayBomb(const AMonth: Integer): Boolean;
     /// <summary>현재 플레이어가 카드빚이 남아 '뒤집기만' 턴을 쓸 수 있으면 True.</summary>
+    /// <remarks>손패 장수는 조건이 아니다 — 카드빚이 남아 있으면 손패가 있어도 뒤집기만 할 수 있다.</remarks>
     function CanFlipOnly: Boolean;
+    /// <summary>
+    ///   지정 플레이어가 아직 더 둘 게 남았으면 True(낼 손패가 있거나, 카드빚이 남고 뒤집을 뒷패가 있음).
+    ///   '마지막 장' 판정의 기준이다 — 손패가 비어도 카드빚이 남았으면 마지막 장이 아니다.
+    /// </summary>
+    /// <param name="APlayerIndex">검사할 플레이어의 게임 인덱스.</param>
+    function CanAct(const APlayerIndex: Integer): Boolean;
     /// <summary>
     ///   카드빚을 갚습니다: 손패를 내지 않고 뒷패 1장만 뒤집어 처리하고 턴을 넘깁니다(빚 1 감소).
     /// </summary>

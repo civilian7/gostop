@@ -26,6 +26,7 @@ uses
   Gostop.Engine.Deck,
   Gostop.Engine.Shodang,
   Gostop.Engine.Deal,
+  Gostop.Engine.Scenario,
   Gostop.Engine.Score,
   Gostop.Engine.Play,
   Gostop.Engine.AI,
@@ -156,6 +157,12 @@ type
     FReplayRestartPending: Boolean;              // 부분 판(큐 소진 후 정지) 결과를 잠깐 보여준 뒤 반복재생 재시작 대기
     FReplayAiTakeover: Boolean;                  // 재생: 쇼당 지점부터 실제 AI가 이어받아 계속 플레이(밀어주기 등 재현). 기록 소진 스톨 무시
     {$ENDIF}
+    // 시드 고정 모드(--seed/--scenario): 덱을 시드로 섞고 기리·선뽑기를 건너뛰어 딜을 완전히 재현한다.
+    // 딜을 정하는 건 덱 순서·기리 커팅·선(先) 셋뿐이라, 이 셋을 고정하면 시드 하나로 같은 판이 나온다.
+    FSeedMode: Boolean;
+    FSeedValue: Cardinal;                        // 이번 판을 시작한 시드(시드 모드가 아니면 0)
+    FPendingSeedMode: Boolean;                   // StartSeededGame 이 세우고 다음 NewGame 이 한 번만 소비
+    FPendingSeedValue: Cardinal;
     FRowPos: TSeatRowMap;                        // 시트 행 → 물리 위치(내 시트 = 아래)
     FSeatSkill: array [TSeatPos] of Integer;     // 자리별 AI 난이도
     FSeatLuckRoll: array [TSeatPos] of Integer;  // 이번 판 운 굴림(0=미굴림, 5~99)
@@ -300,6 +307,9 @@ type
     FChoice: TCardChoiceState;   // 바닥 짝 선택·뒤집기 선택 대기 상태
     FHoverHand: Integer;
     FHoverBonus: Integer;
+    // 뒷패 더미 맨 위 장: 카드빚(폭탄)이 남은 내 턴엔 클릭해서 손패를 내지 않고 뒤집기만 할 수 있다.
+    // rect 는 그릴 때 기록하고(뒷패가 없으면 비움) 클릭·호버 판정에 쓴다.
+    FStockRect: TRectF;
 
     FOnStateChanged: TNotifyEvent;
     FOnGameOver: TNotifyEvent;
@@ -352,6 +362,8 @@ type
     function  PresentationBusy: Boolean;
     procedure MaybeBeginGameOver;
     procedure PlayChosen(const AHandIndex: Integer; const AFloorChoice: Integer);
+    function  HumanCanFlipOnly: Boolean;
+    procedure HumanFlipOnly;
     procedure AutoStopIfLastCard;
     procedure EnterFlipChoice;
     function RState: TGameState;
@@ -503,6 +515,29 @@ type
     /// <param name="AStartPos">선(먼저 두는 자리). 기본은 위(P1). '다음게임'에서 이전 승자 자리를 넘긴다.</param>
     /// <param name="ANewMatch">새 매치면 True(시드머니·전적 리셋). '다음게임'은 False로 이어간다.</param>
     procedure NewGame(const APlayerCount: Integer = 2; const AiSkill: Integer = 70; const AStartPos: TSeatPos = spTop; const ANewMatch: Boolean = True);
+
+    /// <summary>
+    ///   덱 시드를 고정해 새 판을 시작합니다. 기리(커팅)와 선뽑기를 건너뛰고 선을 사람으로 고정하므로
+    ///   같은 시드는 언제나 같은 손패·바닥을 만듭니다. 원하는 상황을 반복 검증할 때 씁니다.
+    /// </summary>
+    /// <param name="APlayerCount">인원수(2·3). 4인은 협상 분기가 별도라 지원하지 않습니다.</param>
+    /// <param name="AiSkill">AI 난이도(0~100).</param>
+    /// <param name="ASeed">덱 셔플 시드. 전역 난수(운 굴림)도 같은 값으로 맞춥니다.</param>
+    procedure StartSeededGame(const APlayerCount: Integer; const AiSkill: Integer; const ASeed: Cardinal);
+
+    /// <summary>
+    ///   지정한 시나리오 조건(딜 시점에 확정되는 것)을 만족하는 시드를 찾아 그 판으로 시작합니다.
+    ///   딜만 반복해 판정하므로 즉시 끝납니다.
+    /// </summary>
+    /// <param name="APlayerCount">인원수(2·3).</param>
+    /// <param name="AiSkill">AI 난이도(0~100).</param>
+    /// <param name="AKind">찾을 시나리오.</param>
+    /// <returns>조건을 만족하는 시드를 찾아 시작했으면 True. 못 찾으면 False(판을 시작하지 않음).</returns>
+    function StartScenarioGame(const APlayerCount: Integer; const AiSkill: Integer;
+      const AKind: TScenarioKind): Boolean;
+
+    /// <summary>이번 판을 시작한 덱 시드. 시드 고정 모드가 아니면 0입니다.</summary>
+    property SeedValue: Cardinal read FSeedValue;
     {$IFDEF SIMULATOR}
     /// <summary>
     ///   [SIMULATOR 전용] 저장된 플레이 레코드 파일을 로드해 그 판을 관전 모드로 그대로 재생한다.
@@ -561,6 +596,9 @@ const
   // 테스트용: 매 판 정산 직후 상대 1명을 강제로 오링(파산)시켜 새 도전자 등장 애니·훈장 적립을 즉시 확인한다.
   // 확인이 끝나면 반드시 False로 되돌릴 것(정식 빌드에 남기지 않는다).
   DEBUG_FORCE_BANKRUPT_EACH_HAND = False;
+  // --scenario 로 조건을 만족하는 시드를 찾을 때의 최대 시도 수. 딜만 돌려 판정하므로 충분히 크게 잡아도
+  // 즉시 끝난다(가장 드문 총통도 이 안에서 잡힌다).
+  SCENARIO_MAX_TRIES = 200000;
 
 // 군용담요 텍스처용 결정론적 섬유 잡음(-32..31). 좌표 해시 기반(Random 미사용).
 function FeltNoise(const AX, AY: Integer): Integer;
@@ -685,6 +723,7 @@ begin
   FBackColor := 'red';
   FHoverHand := -1;
   FHoverBonus := -1;
+  FStockRect := TRectF.Empty;
   FPlayerCount := 2;
   FAiSkill := 70;
   FStatus := '새 게임을 시작하세요';
@@ -946,6 +985,7 @@ begin
 
   FHoverHand := -1;
   FHoverBonus := -1;
+  FStockRect := TRectF.Empty;
   ClearAgents;
 
   FreeAndNil(FEngine);
@@ -1010,9 +1050,49 @@ begin
   Result := TSeatMapping.PhysicalPos(FPlayerCount, FRowPos, FSeatMap, FNextStartPos, AGameIndex);
 end;
 
+procedure TGostopBoard.StartSeededGame(const APlayerCount: Integer; const AiSkill: Integer; const ASeed: Cardinal);
+begin
+  FPendingSeedMode := True;
+  FPendingSeedValue := ASeed;
+  // 선(先)은 NewGame 의 시드 분기가 사람 자리로 고정한다 — 여기 AStartPos 는 그 전 단계 표시용
+  NewGame(APlayerCount, AiSkill, spBottom, True);
+end;
+
+function TGostopBoard.StartScenarioGame(const APlayerCount: Integer; const AiSkill: Integer;
+  const AKind: TScenarioKind): Boolean;
+begin
+  // 탐색은 실제 딜과 같은 조건이어야 의미가 있다 — 덱 구성·인원수·선 인덱스를 그대로 넘긴다.
+  // 시드 모드의 선은 항상 사람(아래 자리)이고, 사람의 게임 인덱스도 같은 자리로 찾는다.
+  var LCount := EnsureRange(APlayerCount, 2, 3);
+  FPlayerCount := LCount;
+  FNextStartPos := spBottom;
+  var LSeon := SeonGameIndex;
+
+  var LSeed: Cardinal;
+  Result := TScenarioFinder.FindSeed(AKind, CfgDeckOptions, LCount, LSeon, LSeon,
+    1, SCENARIO_MAX_TRIES, LSeed);
+  if not Result then
+  begin
+    Exit;
+  end;
+
+  StartSeededGame(LCount, AiSkill, LSeed);
+end;
+
 procedure TGostopBoard.NewGame(const APlayerCount: Integer; const AiSkill: Integer; const AStartPos: TSeatPos; const ANewMatch: Boolean);
 begin
   ClearGame;
+
+  // 시드 고정은 StartSeededGame 이 예약해 둔 값을 이 판에서 한 번만 소비한다 —
+  // 그래야 다음에 평범하게 새 판을 시작하면 자동으로 원래(보안 난수 셔플) 동작으로 돌아간다
+  FSeedMode := FPendingSeedMode;
+  FSeedValue := FPendingSeedValue;
+  FPendingSeedMode := False;
+  if FSeedMode then
+  begin
+    RandSeed := Integer(FSeedValue);   // 운 굴림·아바타 배정 등 전역 난수까지 재현
+  end;
+
   FPlayerCount := EnsureRange(APlayerCount, 2, 4);
   FAiSkill := AiSkill;
   FNextStartPos := AStartPos;
@@ -1053,6 +1133,15 @@ begin
       Exit;
     end;
     {$ENDIF}
+    if FSeedMode then
+    begin
+      // 시드 고정: 선뽑기 연출을 건너뛰고 선을 사람(아래 자리)으로 고정한다 —
+      // 선이 흔들리면 딜 순서가 달라져 같은 시드라도 다른 판이 된다
+      FNextStartPos := spBottom;
+      ProceedAfterSeon;
+      Exit;
+    end;
+
     // 선 뽑기 시작 — 흐름·타이머는 TSeonPick 소유. 확정 시 OnFinish(생성자 배선)가
     // FNextStartPos 설정 + ProceedAfterSeon 을 이어간다
     FSeonPick.Start(SeonActivePositions, FSpectator);
@@ -1202,6 +1291,14 @@ begin
       Exit;
     end;
     {$ENDIF}
+
+    if FSeedMode then
+    begin
+      // 시드 고정: 기리(커팅)를 건너뛴다 — 커팅이 끼면 시드만으로 덱 순서가 정해지지 않는다
+      LDeck.Shuffle(FSeedValue);
+      LProceed(LDeck);
+      Exit;
+    end;
 
     LDeck.ShuffleSecure;
     RequestGiri(LDeck, LProceed);
@@ -2605,19 +2702,18 @@ begin
     else
     if (FGame.Player(FHumanIndex).Hand.Count = 0) and FEngine.CanFlipOnly then
     begin
-      // 폭탄으로 진 카드빚 때문에 손패가 남보다 먼저 떨어진 경우: 낼 손패가 없으니
+      // 폭탄으로 진 카드빚 때문에 손패가 남보다 먼저 떨어진 경우: 고를 여지가 없으니
       // 뒷패만 뒤집어 자동으로 턴을 진행한다(AI의 뒤집기만 처리와 동일한 규칙)
       FStatus := '카드빚 — 뒷패를 뒤집습니다...';
-      FTurnEvents.Clear;
-      var LBefore := FGame.Clone;
-      FAwaitingGoStop := FEngine.FlipOnly;
-      StartTurnAnimation(LBefore,
-        procedure
-        begin
-          AutoStopIfLastCard;
-          AfterAction;
-        end);
+      HumanFlipOnly;
       Exit;
+    end
+    else
+    if FEngine.CanFlipOnly then
+    begin
+      // 손패가 남아 있어도 카드빚이 있으면 안 내고 뒤집는 선택이 가능하다 — 뒷패가 클릭 대상임을 알린다
+      FStatus := Format('내 차례 — 낼 패를 클릭 (뒷패를 눌러 카드빚 %d장 갚기)',
+        [FGame.Player(FHumanIndex).CardDebt]);
     end
     else
     begin
@@ -4688,6 +4784,7 @@ begin
   end;
 
   // 뒷패 — 공동영역 오른쪽에 고정(오른쪽 여백 10px), 세로는 가운데 정렬(바닥패 장수·배치와 무관)
+  FStockRect := TRectF.Empty;   // 뒷패가 없으면 스테일 rect 로 클릭되지 않게 매 프레임 비워 둔다
   if RState.Stock.Count > 0 then
   begin
     var LCommon := CommonAreaRect;
@@ -4700,6 +4797,25 @@ begin
     begin
       var LOff := I * 2.0;
       DrawBack(RectF(LStockX + LOff, LDeckY + LOff, LStockX + LOff + CS.Width, LDeckY + LOff + CS.Height));
+    end;
+
+    // 카드빚이 남은 내 턴이면 맨 위 장(마지막에 그린 I=0 층)이 클릭 대상이 된다 — 금색 테두리로
+    // 누를 수 있음을 알리고, 호버·눌림 상태를 다른 버튼과 같은 방식으로 표현한다
+    if HumanCanFlipOnly then
+    begin
+      FStockRect := RectF(LStockX, LDeckY, LStockX + CS.Width, LDeckY + CS.Height);
+      var LGlow := $FFE8C25A;
+      if IsPressed(FStockRect) then
+      begin
+        LGlow := $FFB8912F;
+      end
+      else
+      if IsHot(FStockRect) then
+      begin
+        LGlow := $FFFFE9A0;
+      end;
+
+      Canvas.StrokeRound(FStockRect, 4, LGlow, 3);
     end;
   end;
 end;
@@ -5630,8 +5746,10 @@ end;
 
 procedure TGostopBoard.AutoStopIfLastCard;
 begin
-  // 마지막 장을 내서 손패가 비었으면 GO가 무의미 → 자동 스톱(즉시 종료)
-  if FAwaitingGoStop and (FHumanIndex >= 0) and (FGame.Player(FHumanIndex).Hand.Count = 0) then
+  // 마지막 장을 내서 더 둘 게 없으면 GO가 무의미 → 자동 스톱(즉시 종료).
+  // 손패가 비어도 폭탄 카드빚이 남아 뒤집기를 더 할 수 있으면 마지막 장이 아니므로 고/스톱을 정상적으로 묻는다
+  // (엔진 ScoreAndFinish 및 game-rules.md '마지막 장 예외'와 같은 기준 = CanAct).
+  if FAwaitingGoStop and (FHumanIndex >= 0) and (not FEngine.CanAct(FHumanIndex)) then
   begin
     FEngine.DeclareStop;
     FAwaitingGoStop := False;
@@ -6055,6 +6173,43 @@ begin
     end);
 end;
 
+// 사람이 지금 '뒤집기만'(카드빚 갚기)을 고를 수 있는가. 엔진의 CanFlipOnly 는 손패 장수를 보지 않으므로
+// 손패가 남아 있어도 카드빚이 있으면 고를 수 있다 — 여기서는 그 위에 "지금 사람이 조작 가능한 화면인가"만 얹는다.
+function TGostopBoard.HumanCanFlipOnly: Boolean;
+begin
+  Result := Assigned(FGame) and Assigned(FEngine) and (FHumanIndex >= 0) and (not FSpectator)
+    and (FGame.Current = FHumanIndex) and (not FAutoPlay) and (not FAwaitingGoStop)
+    and (not Assigned(FTurnAnim)) and (not FDealing) and (not FShuffling) and (not FReplacing)
+    and (not FChoice.FloorActive) and (not FChoice.FlipActive) and (not FNegotiating)
+    and FEngine.CanFlipOnly;
+end;
+
+// 손패를 내지 않고 뒷패만 1장 뒤집어 카드빚을 갚는 사람의 한 턴. 손패가 다 떨어져 자동으로 진행할 때와
+// 뒷패를 직접 눌렀을 때가 같은 경로를 타도록 여기 하나로 모은다(뒤집기 선택 허용 여부가 갈리면 안 된다).
+procedure TGostopBoard.HumanFlipOnly;
+begin
+  FChoice.FloorActive := False;
+  FHoverHand := -1;
+  FClickRect := TRectF.Empty;   // 놓기 애니 출발점 없음(손패를 내지 않는 턴)
+  FTurnEvents.Clear;
+  FEngine.FlipChoiceEnabled := True;   // 사람 차례 → 뒤집은 패로 가져갈 바닥패 선택 허용
+  var LBefore := FGame.Clone;
+  FAwaitingGoStop := FEngine.FlipOnly;
+  StartTurnAnimation(LBefore,
+    procedure
+    begin
+      if FGame.Phase = gpAwaitingFlipChoice then
+      begin
+        EnterFlipChoice;
+      end
+      else
+      begin
+        AutoStopIfLastCard;
+        AfterAction;
+      end;
+    end);
+end;
+
 procedure TGostopBoard.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 begin
   inherited;
@@ -6237,6 +6392,14 @@ begin
   if FChoice.FloorActive then
   begin
     MouseDownFloorChoice(LPoint);
+    Exit;
+  end;
+
+  // 카드빚(폭탄)이 남았으면 뒷패 더미를 눌러 손패를 내지 않고 뒤집기만 할 수 있다
+  if HumanCanFlipOnly and (not FStockRect.IsEmpty) and FStockRect.Contains(LPoint) then
+  begin
+    TGostopAudio.Instance.Play('ui_click');
+    HumanFlipOnly;
     Exit;
   end;
 

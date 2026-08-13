@@ -14,6 +14,7 @@ uses
   FMX.Forms,
   Gostop.Data,
   Profile,
+  Gostop.Engine.Scenario,
   Gostop.Board;
 {$ENDREGION}
 
@@ -33,6 +34,8 @@ type
     function IniPath: string;
     procedure LoadWindowGeometry;
     procedure SaveWindowGeometry;
+    procedure ShowSeed(const ASeed: Cardinal);
+    procedure StartFromCommandLine;
   end;
 
 var
@@ -45,6 +48,10 @@ implementation
 const
   MIN_WIDTH = 1024;   // 좌석 패널이 고정 픽셀 크기라 이보다 작으면 레이아웃이 깨짐
   MIN_HEIGHT = 768;
+  WINDOW_TITLE = '고스톱';
+  // --seed/--scenario 로 바로 시작할 때의 판 구성. 상황 확인이 목적이라 가장 단순한 2인 맞고로 고정한다.
+  SEEDED_PLAYER_COUNT = 2;
+  SEEDED_AI_SKILL = 70;
 
 // 게임 본체(Gostop.Board.pas)와 같은 exe 옆 gostop.ini를 [Window] 섹션으로 공유
 function TfrmMain.IniPath: string;
@@ -131,6 +138,8 @@ begin
   // (FMX는 VCL의 KeyPreview가 없음 — 포커스된 자식이 없을 때 폼으로 키 이벤트가 온다)
   OnKeyDown := FormKeyDown;
 
+  StartFromCommandLine;
+
   {$IFDEF SIMULATOR}
   // --replay <파일>: 저장된 플레이 레코드를 관전 모드로 즉시 재생(타이틀·설정·선뽑기 스킵)
   for var I := 1 to ParamCount - 1 do
@@ -142,6 +151,51 @@ begin
     end;
   end;
   {$ENDIF}
+end;
+
+// --seed <N> / --scenario <키>: 딜을 고정해 원하는 상황으로 바로 시작한다(검증용 숨김 인자).
+// 인자가 없으면 아무것도 하지 않고 평소대로 타이틀 화면에 머문다.
+procedure TfrmMain.StartFromCommandLine;
+begin
+  for var I := 1 to ParamCount - 1 do
+  begin
+    if SameText(ParamStr(I), '--seed') then
+    begin
+      var LSeed: Cardinal := StrToUIntDef(ParamStr(I + 1), 0);
+      FBoard.StartSeededGame(SEEDED_PLAYER_COUNT, SEEDED_AI_SKILL, LSeed);
+      ShowSeed(LSeed);
+      Exit;
+    end;
+
+    if SameText(ParamStr(I), '--scenario') then
+    begin
+      var LKind: TScenarioKind;
+      if not TScenarioFinder.Parse(ParamStr(I + 1), LKind) then
+      begin
+        Caption := Format('%s — 알 수 없는 시나리오(%s). 사용 가능: %s',
+          [WINDOW_TITLE, ParamStr(I + 1), TScenarioFinder.KeyList]);
+        Exit;
+      end;
+
+      if FBoard.StartScenarioGame(SEEDED_PLAYER_COUNT, SEEDED_AI_SKILL, LKind) then
+      begin
+        ShowSeed(FBoard.SeedValue);
+      end
+      else
+      begin
+        Caption := Format('%s — %s 조건을 만족하는 시드를 찾지 못했습니다', [WINDOW_TITLE, LKind.ToString]);
+      end;
+
+      Exit;
+    end;
+  end;
+end;
+
+// 이번 판의 시드를 창 제목에 남긴다 — 상태 문구는 매 턴 덮어써서 남지 않는다.
+// 여기 적힌 번호를 --seed 로 그대로 넘기면 같은 판을 다시 부를 수 있다.
+procedure TfrmMain.ShowSeed(const ASeed: Cardinal);
+begin
+  Caption := Format('%s — seed %u', [WINDOW_TITLE, ASeed]);
 end;
 
 procedure TfrmMain.FormClose(Sender: TObject; var Action: TCloseAction);
